@@ -12,10 +12,14 @@ router.get("/stations", ...userOnly, usersController.getAllStations);
 router.get("/trips/:tripId/seats", ...userOnly, usersController.getSeatsByTrip);
 router.post("/seats/:seatId/hold", ...userOnly, usersController.holdSeat);
 
-router.post("/bookings/pay", ...userOnly, usersController.confirmPayment);
+router.post(
+  "/bookings/pay",
+  ...userOnly,
+  usersController.processAndConfirmPayment,
+);
 router.get("/bookings", ...userOnly, usersController.getMyBooks);
 router.delete("/bookings/:id", ...userOnly, usersController.cancelBooking);
-router.post("/payment", ...userOnly, usersController.processPayment);
+// router.post("/payment", ...userOnly, usersController.processPayment);
 module.exports = router;
 
 //! 7 Methods :

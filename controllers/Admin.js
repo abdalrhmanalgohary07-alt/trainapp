@@ -49,7 +49,7 @@ const generateTalgoSeats = (train, tripId, basePrice = 0) => {
   const pushSeat = (classType, row, position) => {
     seats.push({
       trip: tripId,
-      number: seatNumber++,
+      seatNumber: seatNumber++, // ✅ بدل number
       classType,
       status: "available",
       price: priceMap[classType] || basePrice,
@@ -149,7 +149,10 @@ exports.createStations = async (req, res) => {
 
       ops.push({
         updateOne: {
-          filter: { normalizedName },
+          filter: {
+            normalizedName,
+            $or: [{ deleted: false }, { deleted: { $exists: false } }],
+          },
           update: {
             $set: {
               name: s.name.trim(),
@@ -176,9 +179,11 @@ exports.createStations = async (req, res) => {
 
     const result = await Station.bulkWrite(ops);
 
-    // رجّع المحطات نفسها بعد التعديل
     const names = stations.map((s) => s.name.trim());
-    const updatedStations = await Station.find({ name: { $in: names } });
+    const updatedStations = await Station.find({
+      name: { $in: names },
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    });
 
     return send(res, {
       success: true,
@@ -194,6 +199,7 @@ exports.createStations = async (req, res) => {
     });
   }
 };
+
 exports.createStation = async (req, res) => {
   try {
     const { name, location, coordinates, status } = req.body;
@@ -214,20 +220,17 @@ exports.createStation = async (req, res) => {
       typeof coordinates[0] === "number" &&
       typeof coordinates[1] === "number";
 
-    // 🔥 ATOMIC UPSERT (no race condition)
     const station = await Station.findOneAndUpdate(
-      { normalizedName },
+      {
+        normalizedName,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      },
       {
         $setOnInsert: {
           name: name.trim(),
           normalizedName,
           location: location?.trim() || "",
-          coordinates: validCoords
-            ? {
-                type: "Point",
-                coordinates,
-              }
-            : undefined,
+          coordinates: validCoords ? { type: "Point", coordinates } : undefined,
           status: status || "active",
         },
       },
@@ -251,6 +254,7 @@ exports.createStation = async (req, res) => {
     });
   }
 };
+
 exports.createTrains = async (req, res) => {
   try {
     const { trains } = req.body;
@@ -270,20 +274,20 @@ exports.createTrains = async (req, res) => {
 
       ops.push({
         updateOne: {
-          filter: { number: t.number },
+          filter: {
+            number: t.number,
+            $or: [{ deleted: false }, { deleted: { $exists: false } }],
+          },
           update: {
             $set: {
               name: t.name.trim(),
               type: t.type,
               status: t.status || "active",
-
-              // ✅ classes instead of seats
               classes: {
                 VIP: t.classes?.VIP || 0,
                 First: t.classes?.First || 0,
                 Second: t.classes?.Second || 0,
               },
-
               layout: t.layout || "standard",
             },
           },
@@ -298,11 +302,13 @@ exports.createTrains = async (req, res) => {
       success: true,
       msg: "Trains upserted",
       count: result.upsertedCount + result.modifiedCount,
+      data: trains,
     });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
+
 exports.createTrain = async (req, res) => {
   try {
     const { number, name, type, classes, layout, status } = req.body;
@@ -312,19 +318,20 @@ exports.createTrain = async (req, res) => {
     }
 
     const train = await Train.findOneAndUpdate(
-      { number },
+      {
+        number,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      },
       {
         $setOnInsert: {
           name: name.trim(),
           type,
           status: status || "active",
-
           classes: {
             VIP: classes?.VIP || 0,
             First: classes?.First || 0,
             Second: classes?.Second || 0,
           },
-
           layout: layout || "standard",
         },
       },
@@ -348,6 +355,7 @@ exports.createTrain = async (req, res) => {
     });
   }
 };
+
 exports.createTrips = async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
@@ -367,7 +375,7 @@ exports.createTrips = async (req, res) => {
         departureDate,
         arrivalDate,
         price,
-        stops, // ✅ إضافة stops
+        stops,
       } = item;
 
       if (
@@ -382,7 +390,10 @@ exports.createTrips = async (req, res) => {
         throw new Error("Missing required fields or invalid price");
       }
 
-      const foundTrain = await Train.findById(train).session(session);
+      const foundTrain = await Train.findOne({
+        _id: train,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      }).session(session);
       if (!foundTrain) throw new Error("Train not found");
 
       const exists = await Trip.findOne({
@@ -390,15 +401,22 @@ exports.createTrips = async (req, res) => {
         fromStation,
         toStation,
         departureDate: new Date(departureDate),
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
       }).session(session);
 
       if (exists) throw new Error("Trip already exists");
 
-      // حساب مدة الرحلة
       const durationMinutes = Math.floor(
         (new Date(arrivalDate) - new Date(departureDate)) / 60000,
       );
       const duration = `${Math.floor(durationMinutes / 60)}h ${durationMinutes % 60}m`;
+
+      // ✅ تجهيز الـ stops مع التفاصيل
+      const formattedStops = (stops || []).map((s) => ({
+        station: s.station,
+        arrivalTime: s.arrivalTime,
+        departureTime: s.departureTime,
+      }));
 
       const trip = await Trip.create(
         [
@@ -410,15 +428,13 @@ exports.createTrips = async (req, res) => {
             arrivalDate,
             price,
             duration,
-            stops: stops || [], // ✅ تخزين المحطات الوسيطة
+            stops: formattedStops,
           },
         ],
         { session },
       );
 
-      // 🔥 generate seats مع نوع القطار
       const seats = generateTalgoSeats(foundTrain, trip[0]._id, price);
-
       await Seat.insertMany(seats, { session });
 
       createdTrips.push({
@@ -437,7 +453,7 @@ exports.createTrips = async (req, res) => {
 
     return send(res, {
       success: true,
-      msg: "Trips created with seats",
+      msg: "Trips created with seats and routes",
       count: createdTrips.length,
       data: createdTrips,
     });
@@ -496,7 +512,10 @@ exports.createTrip = async (req, res) => {
       throw new Error("Arrival must be after departure");
     }
 
-    const foundTrain = await Train.findById(train).session(session);
+    const foundTrain = await Train.findOne({
+      _id: train,
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    }).session(session);
     if (!foundTrain) throw new Error("Train not found");
 
     const exists = await Trip.findOne({
@@ -504,6 +523,7 @@ exports.createTrip = async (req, res) => {
       fromStation,
       toStation,
       departureDate: new Date(departureDate),
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
     }).session(session);
 
     if (exists) throw new Error("Trip already exists");
@@ -512,6 +532,13 @@ exports.createTrip = async (req, res) => {
       (new Date(arrivalDate) - new Date(departureDate)) / 60000,
     );
     const duration = `${Math.floor(durationMinutes / 60)}h ${durationMinutes % 60}m`;
+
+    // ✅ تجهيز الـ stops مع التفاصيل
+    const formattedStops = (stops || []).map((s) => ({
+      station: s.station,
+      arrivalTime: s.arrivalTime,
+      departureTime: s.departureTime,
+    }));
 
     const trip = await Trip.create(
       [
@@ -523,7 +550,7 @@ exports.createTrip = async (req, res) => {
           arrivalDate,
           price,
           duration,
-          stops: stops || [], // ✅ هنا بيتخزن الـ stops
+          stops: formattedStops,
         },
       ],
       { session },
@@ -537,7 +564,7 @@ exports.createTrip = async (req, res) => {
 
     return send(res, {
       success: true,
-      msg: "Trip created with seats",
+      msg: "Trip created with seats and route",
       data: trip[0],
       seatsCreated: seats.length,
       trainType: foundTrain.type,
@@ -558,6 +585,7 @@ exports.createTrip = async (req, res) => {
   }
 };
 
+//// we sdid stop here in check new fueautres
 exports.adminManageSeats = async (req, res) => {
   try {
     const { seats } = req.body;
@@ -569,31 +597,42 @@ exports.adminManageSeats = async (req, res) => {
     const operations = [];
 
     for (const s of seats) {
-      const { seatId, tripId, updates } = s;
+      const { seatId, updates } = s;
 
-      // ✅ Validate
       if (!seatId || !mongoose.Types.ObjectId.isValid(seatId)) {
         throw new Error("Invalid seatId");
       }
 
-      const existingSeat = await Seat.findById(seatId);
+      const existingSeat = await Seat.findOne({
+        _id: seatId,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      });
       if (!existingSeat) throw new Error("Seat not found");
 
-      // 🔒 Protect critical fields (IMPORTANT)
+      // 🔒 Protect critical fields
       const forbiddenFields = ["seatNumber", "trip", "classType", "row"];
-
       for (const key of Object.keys(updates)) {
         if (forbiddenFields.includes(key)) {
           throw new Error(`Cannot update protected field: ${key}`);
         }
       }
 
-      operations.push({
-        updateOne: {
-          filter: { _id: seatId },
-          update: { $set: updates },
-        },
-      });
+      // ✅ Safe soft delete
+      if (updates.deleted === true) {
+        operations.push({
+          updateOne: {
+            filter: { _id: seatId },
+            update: { $set: { deleted: true } },
+          },
+        });
+      } else {
+        operations.push({
+          updateOne: {
+            filter: { _id: seatId },
+            update: { $set: updates },
+          },
+        });
+      }
     }
 
     const result = await Seat.bulkWrite(operations);
@@ -606,6 +645,7 @@ exports.adminManageSeats = async (req, res) => {
     return sendRes(res, 500, false, err.message);
   }
 };
+
 //==========  Get  =========
 exports.getTripById = async (req, res) => {
   try {
@@ -619,7 +659,10 @@ exports.getTripById = async (req, res) => {
       });
     }
 
-    const trip = await Trip.findById(id)
+    const trip = await Trip.findOne({
+      _id: id,
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    })
       .populate("train fromStation toStation")
       .populate("stops.station", "name")
       .lean();
@@ -639,6 +682,7 @@ exports.getTripById = async (req, res) => {
     const minutes = Math.floor((durationMs % (1000 * 60 * 60)) / (1000 * 60));
 
     return send(res, {
+      success: true,
       msg: "Trip fetched",
       data: {
         ...trip,
@@ -649,6 +693,7 @@ exports.getTripById = async (req, res) => {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
+
 exports.getTripRoute = async (req, res) => {
   try {
     const { tripId } = req.params;
@@ -661,7 +706,10 @@ exports.getTripRoute = async (req, res) => {
       });
     }
 
-    const trip = await Trip.findById(tripId)
+    const trip = await Trip.findOne({
+      _id: tripId,
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    })
       .populate("fromStation toStation")
       .populate("stops.station", "name")
       .lean();
@@ -701,12 +749,16 @@ exports.getTripRoute = async (req, res) => {
     });
   }
 };
+
 exports.getAllTrips = async (req, res) => {
   try {
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(parseInt(req.query.limit) || 10, 100);
 
-    const query = { status: "scheduled" };
+    const query = {
+      status: "scheduled",
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    };
 
     const trips = await Trip.find(query)
       .populate("train fromStation toStation")
@@ -718,6 +770,7 @@ exports.getAllTrips = async (req, res) => {
     const count = await Trip.countDocuments(query);
 
     return send(res, {
+      success: true,
       msg: "Trips fetched",
       count,
       page,
@@ -728,20 +781,7 @@ exports.getAllTrips = async (req, res) => {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
-exports.getAllTrains = async (req, res) => {
-  try {
-    const trains = await Train.find().lean();
-    const count = await Train.countDocuments();
 
-    return send(res, {
-      msg: "Trains fetched",
-      count,
-      data: trains,
-    });
-  } catch (err) {
-    return send(res, { success: false, msg: err.message, status: 500 });
-  }
-};
 exports.getTrainById = async (req, res) => {
   try {
     const { id } = req.params;
@@ -754,7 +794,13 @@ exports.getTrainById = async (req, res) => {
       });
     }
 
-    const train = await Train.findById(id).lean();
+    const train = await Train.findOne({
+      _id: id,
+      $or: [
+        { deleted: false }, // ✅ السجلات الجديدة
+        { deleted: { $exists: false } }, // ✅ السجلات القديمة
+      ],
+    }).lean();
 
     if (!train) {
       return send(res, {
@@ -764,20 +810,50 @@ exports.getTrainById = async (req, res) => {
       });
     }
 
-    return send(res, { msg: "Train fetched", data: train });
+    return send(res, { success: true, msg: "Train fetched", data: train });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
-exports.getAllStations = async (req, res) => {
+exports.getAllTrains = async (req, res) => {
   try {
-    const stations = await Station.find({ status: "active" })
-      .sort({ name: 1 })
-      .lean();
+    const filter = {
+      $or: [
+        { deleted: false }, // ✅ السجلات الجديدة
+        { deleted: { $exists: false } }, // ✅ السجلات القديمة
+      ],
+    };
 
-    const count = await Station.countDocuments({ status: "active" });
+    const trains = await Train.find(filter).lean();
+    const count = await Train.countDocuments(filter);
 
     return send(res, {
+      success: true,
+      msg: "Trains fetched",
+      count,
+      data: trains,
+    });
+  } catch (err) {
+    return send(res, { success: false, msg: err.message, status: 500 });
+  }
+};
+
+exports.getAllStations = async (req, res) => {
+  try {
+    const filter = {
+      status: "active",
+      $or: [
+        { deleted: false }, // ✅ السجلات الجديدة
+        { deleted: { $exists: false } }, // ✅ السجلات القديمة
+      ],
+    };
+
+    const stations = await Station.find(filter).sort({ name: 1 }).lean();
+
+    const count = await Station.countDocuments(filter);
+
+    return send(res, {
+      success: true,
       msg: "Stations fetched",
       count,
       data: stations,
@@ -786,6 +862,7 @@ exports.getAllStations = async (req, res) => {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
+
 exports.getStationById = async (req, res) => {
   try {
     const { id } = req.params;
@@ -798,7 +875,13 @@ exports.getStationById = async (req, res) => {
       });
     }
 
-    const station = await Station.findById(id).lean();
+    const station = await Station.findOne({
+      _id: id,
+      $or: [
+        { deleted: false }, // ✅ السجلات الجديدة
+        { deleted: { $exists: false } }, // ✅ السجلات القديمة
+      ],
+    }).lean();
 
     if (!station) {
       return send(res, {
@@ -808,38 +891,9 @@ exports.getStationById = async (req, res) => {
       });
     }
 
-    return send(res, { msg: "Station fetched", data: station });
+    return send(res, { success: true, msg: "Station fetched", data: station });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
-  }
-};
-exports.getAllUsers = async (req, res) => {
-  try {
-    const page = Math.max(+req.query.page || 1, 1);
-    const limit = Math.min(+req.query.limit || 10, 100);
-
-    const users = await User.find()
-      .select("-password -signupOtp -tempOtp")
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .lean();
-
-    const count = await User.countDocuments();
-
-    return send(res, {
-      msg: "Users fetched",
-      count,
-      page,
-      pages: Math.ceil(count / limit),
-      data: users,
-    });
-  } catch (err) {
-    return send(res, {
-      success: false,
-      msg: err.message,
-      status: 500,
-    });
   }
 };
 exports.getSeatsByTrainId = async (req, res) => {
@@ -854,13 +908,20 @@ exports.getSeatsByTrainId = async (req, res) => {
       });
     }
 
-    const seats = await Seat.find({ train: trainId })
+    const seats = await Seat.find({
+      train: trainId,
+      $or: [
+        { deleted: false }, // ✅ السجلات الجديدة
+        { deleted: { $exists: false } }, // ✅ السجلات القديمة
+      ],
+    })
       .populate("trip", "fromStation toStation departureDate")
       .populate("reservedBy", "-password")
       .sort({ seatNumber: 1 })
       .lean();
 
     return send(res, {
+      success: true,
       msg: "Seats fetched",
       count: seats.length,
       data: seats,
@@ -873,6 +934,7 @@ exports.getSeatsByTrainId = async (req, res) => {
     });
   }
 };
+
 exports.getSeatsByTripId = async (req, res) => {
   try {
     const { tripId } = req.params;
@@ -885,13 +947,17 @@ exports.getSeatsByTripId = async (req, res) => {
       });
     }
 
-    const seats = await Seat.find({ trip: tripId })
+    const seats = await Seat.find({
+      trip: tripId,
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    })
       .populate("train", "number type")
       .populate("reservedBy", "-password")
       .sort({ seatNumber: 1 })
       .lean();
 
     return send(res, {
+      success: true,
       msg: "Seats fetched",
       count: seats.length,
       data: seats,
@@ -904,6 +970,42 @@ exports.getSeatsByTripId = async (req, res) => {
     });
   }
 };
+
+exports.getAllUsers = async (req, res) => {
+  try {
+    const page = Math.max(+req.query.page || 1, 1);
+    const limit = Math.min(+req.query.limit || 10, 100);
+
+    const users = await User.find({
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    })
+      .select("-password -signupOtp -tempOtp")
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean();
+
+    const count = await User.countDocuments({
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    });
+
+    return send(res, {
+      success: true,
+      msg: "Users fetched",
+      count,
+      page,
+      pages: Math.ceil(count / limit),
+      data: users,
+    });
+  } catch (err) {
+    return send(res, {
+      success: false,
+      msg: err.message,
+      status: 500,
+    });
+  }
+};
+
 // ===== Update =====
 exports.updateTripById = async (req, res) => {
   try {
@@ -941,10 +1043,14 @@ exports.updateTripById = async (req, res) => {
       });
     }
 
-    const trip = await Trip.findByIdAndUpdate(id, req.body, {
-      new: true,
-      runValidators: true,
-    })
+    const trip = await Trip.findOneAndUpdate(
+      {
+        _id: id,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      },
+      req.body,
+      { new: true, runValidators: true },
+    )
       .populate("train fromStation toStation")
       .populate("stops.station", "name");
 
@@ -952,7 +1058,7 @@ exports.updateTripById = async (req, res) => {
       return send(res, { success: false, msg: "Trip not found", status: 404 });
     }
 
-    return send(res, { msg: "Trip updated", data: trip });
+    return send(res, { success: true, msg: "Trip updated", data: trip });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
@@ -970,16 +1076,20 @@ exports.updateTrainById = async (req, res) => {
     delete req.body.createdAt;
     delete req.body.updatedAt;
 
-    const train = await Train.findByIdAndUpdate(id, req.body, {
-      new: true,
-      runValidators: true,
-    });
+    const train = await Train.findOneAndUpdate(
+      {
+        _id: id,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      },
+      req.body,
+      { new: true, runValidators: true },
+    );
 
     if (!train) {
       return send(res, { success: false, msg: "Train not found", status: 404 });
     }
 
-    return send(res, { msg: "Train updated", data: train });
+    return send(res, { success: true, msg: "Train updated", data: train });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
@@ -1001,10 +1111,14 @@ exports.updateStationById = async (req, res) => {
       req.body.name = req.body.name.trim();
     }
 
-    const station = await Station.findByIdAndUpdate(id, req.body, {
-      new: true,
-      runValidators: true,
-    });
+    const station = await Station.findOneAndUpdate(
+      {
+        _id: id,
+        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+      },
+      req.body,
+      { new: true, runValidators: true },
+    );
 
     if (!station) {
       return send(res, {
@@ -1014,7 +1128,7 @@ exports.updateStationById = async (req, res) => {
       });
     }
 
-    return send(res, { msg: "Station updated", data: station });
+    return send(res, { success: true, msg: "Station updated", data: station });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
@@ -1031,9 +1145,14 @@ exports.updateSeatById = async (req, res) => {
     delete req.body._id;
     delete req.body.createdAt;
     delete req.body.updatedAt;
+    delete req.body.trip;
+    delete req.body.train;
 
-    // prevent changing booked seats
-    const existingSeat = await Seat.findById(id);
+    const existingSeat = await Seat.findOne({
+      _id: id,
+      $or: [{ deleted: false }, { deleted: { $exists: false } }],
+    });
+
     if (!existingSeat) {
       return send(res, { success: false, msg: "Seat not found", status: 404 });
     }
@@ -1054,11 +1173,12 @@ exports.updateSeatById = async (req, res) => {
       .populate("trip", "fromStation toStation departureDate")
       .populate("reservedBy", "-password");
 
-    return send(res, { msg: "Seat updated", data: seat });
+    return send(res, { success: true, msg: "Seat updated", data: seat });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
+
 //==== Delete =========
 exports.deleteAllTrains = async (req, res) => {
   try {
@@ -1070,16 +1190,17 @@ exports.deleteAllTrains = async (req, res) => {
       });
     }
 
+    // ✅ soft delete بدل الحذف النهائي
     await Promise.all([
-      Train.deleteMany({}),
-      Trip.deleteMany({}),
-      Seat.deleteMany({}),
-      Booking.deleteMany({}), // 🔥 added
+      Train.updateMany({}, { $set: { deleted: true } }),
+      Trip.updateMany({}, { $set: { deleted: true } }),
+      Seat.updateMany({}, { $set: { deleted: true } }),
+      Booking.updateMany({}, { $set: { deleted: true } }), // 🔥 بدل deleteMany
     ]);
 
     return send(res, {
       success: true,
-      msg: "All trains, trips, seats and bookings deleted successfully",
+      msg: "All trains, trips, seats and bookings soft-deleted successfully",
     });
   } catch (err) {
     return send(res, {
@@ -1111,8 +1232,8 @@ exports.deleteTrainById = async (req, res) => {
       });
     }
 
+    // 🚫 منع الحذف لو القطار مستخدم في رحلات
     const hasTrips = await Trip.exists({ train: id });
-
     if (hasTrips) {
       return send(res, {
         success: false,
@@ -1121,11 +1242,13 @@ exports.deleteTrainById = async (req, res) => {
       });
     }
 
-    await train.deleteOne();
+    // ✅ soft delete بدل الحذف النهائي
+    train.deleted = true;
+    await train.save();
 
     return send(res, {
       success: true,
-      msg: "Train deleted successfully",
+      msg: "Train soft-deleted successfully",
     });
   } catch (err) {
     return send(res, {
@@ -1135,6 +1258,7 @@ exports.deleteTrainById = async (req, res) => {
     });
   }
 };
+
 exports.deleteTrip = async (req, res) => {
   let session = null;
 
@@ -1156,21 +1280,29 @@ exports.deleteTrip = async (req, res) => {
 
     if (!trip) throw new Error("Trip not found");
 
+    // 🚫 منع الحذف لو فيه حجوزات مرتبطة
     const hasBookings = await Booking.exists({ trip: trip._id });
     if (hasBookings) throw new Error("Cannot delete trip with bookings");
 
+    // ✅ soft delete بدل الحذف النهائي
     if (session) {
-      await Seat.deleteMany({ trip: trip._id }).session(session);
-      await trip.deleteOne({ session });
+      await Seat.updateMany(
+        { trip: trip._id },
+        { $set: { deleted: true } },
+        { session },
+      );
+      trip.deleted = true;
+      await trip.save({ session });
 
       await session.commitTransaction();
       session.endSession();
     } else {
-      await Seat.deleteMany({ trip: trip._id });
-      await trip.deleteOne();
+      await Seat.updateMany({ trip: trip._id }, { $set: { deleted: true } });
+      trip.deleted = true;
+      await trip.save();
     }
 
-    return send(res, { msg: "Trip deleted successfully" });
+    return send(res, { msg: "Trip soft-deleted successfully" });
   } catch (err) {
     if (session) {
       await session.abortTransaction();
@@ -1184,6 +1316,7 @@ exports.deleteTrip = async (req, res) => {
     });
   }
 };
+
 exports.deleteAllTrips = async (req, res) => {
   try {
     if (process.env.NODE_ENV === "production") {
@@ -1194,14 +1327,15 @@ exports.deleteAllTrips = async (req, res) => {
       });
     }
 
+    // ✅ soft delete بدل الحذف النهائي
     await Promise.all([
-      Trip.deleteMany({}),
-      Seat.deleteMany({}),
-      Booking.deleteMany({}), // 🔥 added
+      Trip.updateMany({}, { $set: { deleted: true } }),
+      Seat.updateMany({}, { $set: { deleted: true } }),
+      Booking.updateMany({}, { $set: { deleted: true } }), // 🔥 بدل deleteMany
     ]);
 
     return send(res, {
-      msg: "All trips, seats and bookings deleted",
+      msg: "All trips, seats and bookings soft-deleted successfully",
     });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
@@ -1215,6 +1349,7 @@ exports.deleteStationById = async (req, res) => {
       return send(res, { success: false, msg: "Invalid ID", status: 400 });
     }
 
+    // 🚫 منع الحذف لو المحطة مستخدمة في رحلات
     const used = await Trip.exists({
       $or: [{ fromStation: id }, { toStation: id }],
     });
@@ -1227,8 +1362,7 @@ exports.deleteStationById = async (req, res) => {
       });
     }
 
-    const station = await Station.findByIdAndDelete(id);
-
+    const station = await Station.findById(id);
     if (!station) {
       return send(res, {
         success: false,
@@ -1237,7 +1371,11 @@ exports.deleteStationById = async (req, res) => {
       });
     }
 
-    return send(res, { msg: "Station deleted successfully" });
+    // ✅ soft delete بدل الحذف النهائي
+    station.deleted = true;
+    await station.save();
+
+    return send(res, { msg: "Station soft-deleted successfully" });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
@@ -1261,13 +1399,15 @@ exports.deleteAllStations = async (req, res) => {
       });
     }
 
-    await Station.deleteMany({});
+    // ✅ soft delete بدل الحذف النهائي
+    await Station.updateMany({}, { $set: { deleted: true } });
 
-    return send(res, { msg: "All stations deleted successfully" });
+    return send(res, { msg: "All stations soft-deleted successfully" });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
+
 exports.deleteSeatById = async (req, res) => {
   try {
     const { id } = req.params;
@@ -1282,6 +1422,7 @@ exports.deleteSeatById = async (req, res) => {
       return send(res, { success: false, msg: "Seat not found", status: 404 });
     }
 
+    // 🚫 منع حذف المقاعد المحجوزة أو المحجوزة مؤقتًا
     if (seat.status === "reserved" || seat.status === "booked") {
       return send(res, {
         success: false,
@@ -1290,6 +1431,7 @@ exports.deleteSeatById = async (req, res) => {
       });
     }
 
+    // 🚫 منع الحذف لو فيه تاريخ حجز مرتبط بالكرسي
     const hasBooking = await Booking.exists({ seats: seat._id });
     if (hasBooking) {
       return send(res, {
@@ -1299,13 +1441,16 @@ exports.deleteSeatById = async (req, res) => {
       });
     }
 
-    await seat.deleteOne();
+    // ✅ soft delete بدل الحذف النهائي
+    seat.deleted = true;
+    await seat.save();
 
-    return send(res, { msg: "Seat deleted successfully" });
+    return send(res, { msg: "Seat soft-deleted successfully" });
   } catch (err) {
     return send(res, { success: false, msg: err.message, status: 500 });
   }
 };
+
 exports.deleteUserById = async (req, res) => {
   try {
     const { id } = req.params;
@@ -1362,16 +1507,17 @@ exports.databaseFreeUp = async (req, res) => {
       });
     }
 
+    // ✅ بدل الحذف النهائي، نعمل soft delete
     await Promise.all([
-      Booking.deleteMany({}),
-      Seat.deleteMany({}),
-      Trip.deleteMany({}),
-      Train.deleteMany({}),
-      Station.deleteMany({}),
-      User.deleteMany({ role: { $ne: "Admin" } }),
+      Booking.updateMany({}, { $set: { deleted: true } }),
+      Seat.updateMany({}, { $set: { deleted: true } }),
+      Trip.updateMany({}, { $set: { deleted: true } }),
+      Train.updateMany({}, { $set: { deleted: true } }),
+      Station.updateMany({}, { $set: { deleted: true } }),
+      User.deleteMany({ role: { $ne: "Admin" } }), // 🔥 المستخدمين غير الـ Admin يتم حذفهم نهائيًا
     ]);
 
-    return send(res, { msg: "Database cleared successfully" });
+    return send(res, { msg: "Database soft-cleared successfully" });
   } catch (err) {
     return send(res, {
       success: false,
@@ -1380,6 +1526,13 @@ exports.databaseFreeUp = async (req, res) => {
     });
   }
 };
+
+/**بالضبط يا صالح 👌
+لما تعمل soft delete (يعني مجرد تحديث الحقل deleted: true بدل ما تمسح المستند نهائيًا)، ده بيديك ميزة إنك تقدر:
+
+تحدث مجموعتك (collection) بدل ما تعيد إنشائها من جديد: لأن البيانات لسه موجودة في الـ DB، بس متعلم عليها إنها محذوفة
+*/
+
 //----------------------
 //! ADMIN METHODS (25)
 //----------------------

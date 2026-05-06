@@ -8,6 +8,12 @@ const seatSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    train: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Train",
+      required: true,
+      index: true,
+    },
 
     seatNumber: {
       type: Number,
@@ -48,8 +54,8 @@ const seatSchema = new mongoose.Schema(
       type: Date,
       index: true, // 🔥 used for TTL
     },
-
     bookedAt: Date,
+    deleted: { type: Boolean, default: false, index: true }, // ✅ soft delete flag,
   },
   { timestamps: true },
 );

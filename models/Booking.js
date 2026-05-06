@@ -49,7 +49,7 @@ const bookingSchema = new mongoose.Schema(
           },
           index: true,
         },
-
+        deleted: { type: Boolean, default: false, index: true },
         // 🔥 cancellation system
         cancelled: {
           type: Boolean,

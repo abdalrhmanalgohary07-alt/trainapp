@@ -19,7 +19,7 @@ const stationSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
-
+    deleted: { type: Boolean, default: false, index: true },
     coordinates: {
       type: {
         type: String,

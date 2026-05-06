@@ -42,7 +42,7 @@ const tripSchema = new mongoose.Schema(
       default: "scheduled",
       index: true,
     },
-
+    deleted: { type: Boolean, default: false, index: true },
     stops: [
       {
         station: {
@@ -54,6 +54,7 @@ const tripSchema = new mongoose.Schema(
       },
     ],
   },
+
   { timestamps: true },
 );
 
