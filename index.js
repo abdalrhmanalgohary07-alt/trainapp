@@ -60,6 +60,16 @@ app.use(express.urlencoded({ extended: true }));
 app.use(morgan("dev"));
 app.use(compression());
 
+// (لو عندك CORS أو middlewares تانية)
+
+app.use(cors());
+
+// ✅ استيراد الكونترولر
+const { paymobWebhook } = require("./controllers/User");
+
+// 👇 هنا تحط الـ webhook route
+app.post("/api/paymob/webhook", paymobWebhook);
+
 const notFound = (req, res, next) => {
   res.status(404).json({
     success: false,

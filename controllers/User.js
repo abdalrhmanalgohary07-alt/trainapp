@@ -386,6 +386,162 @@ exports.holdSeat = async (req, res) => {
   }
 };
 // done !
+
+// exports.processAndConfirmPayment = async (req, res) => {
+//   const session = await mongoose.startSession();
+//   let committed = false;
+
+//   try {
+//     session.startTransaction();
+
+//     const { seatIds, passengers, transactionId } = req.body;
+
+//     // ✅ VALIDATION
+//     if (!seatIds || !Array.isArray(seatIds) || seatIds.length === 0) {
+//       throw new Error("seatIds required");
+//     }
+//     if (!passengers || !Array.isArray(passengers)) {
+//       throw new Error("Passengers array required");
+//     }
+//     if (passengers.length !== seatIds.length) {
+//       throw new Error("Passengers must match number of seats");
+//     }
+//     for (const p of passengers) {
+//       if (!p.name) throw new Error("Passenger name required");
+//     }
+//     if (!transactionId) {
+//       throw new Error("Transaction ID required");
+//     }
+
+//     const now = new Date();
+
+//     // 🔒 GET SEATS
+//     const seats = await Seat.find({
+//       _id: { $in: seatIds },
+//       $or: [{ deleted: false }, { deleted: { $exists: false } }],
+//     }).session(session);
+
+//     if (seats.length !== seatIds.length) throw new Error("Invalid seats");
+
+//     const tripId = seats[0].trip.toString();
+//     if (!seats.every((s) => s.trip.toString() === tripId)) {
+//       throw new Error("Seats must belong to same trip");
+//     }
+
+//     for (const s of seats) {
+//       if (s.status === "booked")
+//         throw new Error(`Seat ${s.seatNumber} already booked`);
+//       if (s.status === "reserved") {
+//         if (s.expireAt < now)
+//           throw new Error(`Seat ${s.seatNumber} reservation expired`);
+//         if (s.reservedBy?.toString() !== req.user.id) {
+//           throw new Error(`Seat ${s.seatNumber} reserved by another user`);
+//         }
+//       }
+//     }
+
+//     // 💰 PRICE CHECK
+//     const totalPrice = seats.reduce((sum, s) => sum + (s.price || 0), 0);
+
+//     // 🔥 ATOMIC UPDATE (BOOK SEATS)
+//     const updated = await Seat.updateMany(
+//       {
+//         _id: { $in: seatIds },
+//         $or: [{ deleted: false }, { deleted: { $exists: false } }],
+//         $or: [
+//           { status: "available" },
+//           {
+//             status: "reserved",
+//             reservedBy: req.user.id,
+//             expireAt: { $gt: now },
+//           },
+//         ],
+//       },
+//       {
+//         $set: {
+//           status: "booked",
+//           reservedBy: null,
+//           expireAt: null,
+//           bookedAt: now,
+//         },
+//       },
+//       { session },
+//     );
+
+//     if (updated.modifiedCount !== seatIds.length) {
+//       throw new Error("Some seats not available");
+//     }
+
+//     // 🎟️ CREATE BOOKING
+//     const bookingCode = "BOOK_" + Date.now();
+//     const [booking] = await Booking.create(
+//       [
+//         {
+//           user: req.user.id,
+//           trip: tripId,
+//           seats: seatIds,
+//           bookingCode,
+//           passengers: passengers.map((p, i) => ({
+//             name: p.name,
+//             age: p.age || null,
+//             gender: p.gender || null,
+//             nationalId: p.nationalId || null,
+//             phone: p.phone || null,
+//             email: p.email?.toLowerCase().trim() || null,
+//             seatId: seatIds[i],
+//             ticketPrice: seats[i].price || 0,
+//             ticketCode: "TICKET_" + seatIds[i] + "_" + Date.now(),
+//           })),
+//           paymentStatus: "paid",
+//           transactionId,
+//           paidAt: now,
+//           deleted: false,
+//         },
+//       ],
+//       { session },
+//     );
+
+//     // 🎫 QR
+//     const qrToken = jwt.sign(
+//       { bookingId: booking._id },
+//       process.env.QR_SECRET,
+//       { expiresIn: "6h" },
+//     );
+//     booking.qrCode = await QRCode.toDataURL(qrToken);
+//     await booking.save({ session });
+
+//     // 📧 SEND EMAIL (اختياري)
+//     await sendTicketEmail(req.user.email, booking);
+
+//     await User.findByIdAndUpdate(
+//       req.user.id,
+//       { $push: { history: booking._id } },
+//       { session },
+//     );
+
+//     await session.commitTransaction();
+//     committed = true;
+
+//     return sendRes(res, 200, true, "Booking confirmed", {
+//       booking: {
+//         id: booking._id,
+//         trip: booking.trip,
+//         seats: booking.seats,
+//         passengers: booking.passengers,
+//         totalPrice,
+//         bookingCode,
+//         transactionId,
+//         qrCode: booking.qrCode,
+//       },
+//     });
+//   } catch (err) {
+//     if (!committed) await session.abortTransaction();
+//     console.error("PROCESS+CONFIRM ERROR:", err);
+//     return sendRes(res, 500, false, err.message);
+//   } finally {
+//     session.endSession();
+//   }
+// };
 exports.processAndConfirmPayment = async (req, res) => {
   const session = await mongoose.startSession();
   let committed = false;
@@ -393,60 +549,62 @@ exports.processAndConfirmPayment = async (req, res) => {
   try {
     session.startTransaction();
 
-    const { seatIds, passengers, transactionId } = req.body;
+    const { seatIds, passengers } = req.body;
 
-    // ✅ VALIDATION
     if (!seatIds || !Array.isArray(seatIds) || seatIds.length === 0) {
       throw new Error("seatIds required");
     }
+
     if (!passengers || !Array.isArray(passengers)) {
       throw new Error("Passengers array required");
     }
+
     if (passengers.length !== seatIds.length) {
       throw new Error("Passengers must match number of seats");
     }
+
     for (const p of passengers) {
       if (!p.name) throw new Error("Passenger name required");
     }
-    if (!transactionId) {
-      throw new Error("Transaction ID required");
-    }
 
     const now = new Date();
+    const expireAt = new Date(Date.now() + 30 * 60 * 1000);
 
-    // 🔒 GET SEATS
     const seats = await Seat.find({
       _id: { $in: seatIds },
       $or: [{ deleted: false }, { deleted: { $exists: false } }],
     }).session(session);
 
-    if (seats.length !== seatIds.length) throw new Error("Invalid seats");
+    if (seats.length !== seatIds.length) {
+      throw new Error("Invalid seats");
+    }
 
     const tripId = seats[0].trip.toString();
+
     if (!seats.every((s) => s.trip.toString() === tripId)) {
       throw new Error("Seats must belong to same trip");
     }
 
     for (const s of seats) {
-      if (s.status === "booked")
+      if (s.status === "booked") {
         throw new Error(`Seat ${s.seatNumber} already booked`);
+      }
+
       if (s.status === "reserved") {
-        if (s.expireAt < now)
-          throw new Error(`Seat ${s.seatNumber} reservation expired`);
+        if (s.expireAt && s.expireAt < now) continue;
+
         if (s.reservedBy?.toString() !== req.user.id) {
           throw new Error(`Seat ${s.seatNumber} reserved by another user`);
         }
       }
     }
 
-    // 💰 PRICE CHECK
     const totalPrice = seats.reduce((sum, s) => sum + (s.price || 0), 0);
 
-    // 🔥 ATOMIC UPDATE (BOOK SEATS)
     const updated = await Seat.updateMany(
       {
         _id: { $in: seatIds },
-        $or: [{ deleted: false }, { deleted: { $exists: false } }],
+        status: { $ne: "booked" },
         $or: [
           { status: "available" },
           {
@@ -454,14 +612,17 @@ exports.processAndConfirmPayment = async (req, res) => {
             reservedBy: req.user.id,
             expireAt: { $gt: now },
           },
+          {
+            status: "reserved",
+            expireAt: { $lte: now },
+          },
         ],
       },
       {
         $set: {
-          status: "booked",
-          reservedBy: null,
-          expireAt: null,
-          bookedAt: now,
+          status: "reserved",
+          reservedBy: req.user.id,
+          expireAt,
         },
       },
       { session },
@@ -471,12 +632,13 @@ exports.processAndConfirmPayment = async (req, res) => {
       throw new Error("Some seats not available");
     }
 
-    // 🎟️ CREATE BOOKING
     const bookingCode = "BOOK_" + Date.now();
+
     const [booking] = await Booking.create(
       [
         {
           user: req.user.id,
+          email: req.user.email, // ✅ مهم للويبهوك
           trip: tripId,
           seats: seatIds,
           bookingCode,
@@ -491,26 +653,16 @@ exports.processAndConfirmPayment = async (req, res) => {
             ticketPrice: seats[i].price || 0,
             ticketCode: "TICKET_" + seatIds[i] + "_" + Date.now(),
           })),
-          paymentStatus: "paid",
-          transactionId,
-          paidAt: now,
+          paymentStatus: "pending",
+          transactionId: null,
+          paidAt: null,
+          expiresAt: expireAt,
+          qrCode: null, // ❌ مفيش QR هنا
           deleted: false,
         },
       ],
       { session },
     );
-
-    // 🎫 QR
-    const qrToken = jwt.sign(
-      { bookingId: booking._id },
-      process.env.QR_SECRET,
-      { expiresIn: "6h" },
-    );
-    booking.qrCode = await QRCode.toDataURL(qrToken);
-    await booking.save({ session });
-
-    // 📧 SEND EMAIL (اختياري)
-    await sendTicketEmail(req.user.email, booking);
 
     await User.findByIdAndUpdate(
       req.user.id,
@@ -521,48 +673,154 @@ exports.processAndConfirmPayment = async (req, res) => {
     await session.commitTransaction();
     committed = true;
 
-    return sendRes(res, 200, true, "Booking confirmed", {
+    return sendRes(res, 200, true, "Booking created (pending payment)", {
       booking: {
         id: booking._id,
-        trip: booking.trip,
-        seats: booking.seats,
-        passengers: booking.passengers,
         totalPrice,
         bookingCode,
-        transactionId,
-        qrCode: booking.qrCode,
+        paymentStatus: booking.paymentStatus,
+        expiresAt: expireAt,
       },
     });
   } catch (err) {
     if (!committed) await session.abortTransaction();
-    console.error("PROCESS+CONFIRM ERROR:", err);
+    console.error("BOOKING ERROR:", err);
     return sendRes(res, 500, false, err.message);
   } finally {
     session.endSession();
+  }
+};
+// new
+exports.paymobWebhook = async (req, res) => {
+  try {
+    const data = req.body;
+
+    const isSuccess =
+      data?.obj?.success === true && data?.obj?.is_auth === true;
+
+    const transactionId = data?.obj?.id;
+    const bookingId = data?.obj?.order?.merchant_order_id;
+
+    if (!bookingId || !transactionId) {
+      return res.sendStatus(400);
+    }
+
+    const booking = await Booking.findOne({
+      _id: bookingId,
+    });
+
+    if (!booking) return res.sendStatus(200);
+
+    // ✅ منع التكرار (idempotent)
+    if (booking.paymentStatus === "paid") {
+      return res.sendStatus(200);
+    }
+
+    if (booking.expiresAt < new Date()) {
+      return res.sendStatus(200);
+    }
+
+    // 🔄 تحديث الحالة
+    booking.paymentStatus = isSuccess ? "paid" : "failed";
+    booking.transactionId = transactionId;
+    booking.paidAt = isSuccess ? new Date() : null;
+
+    if (isSuccess) {
+      const result = await Seat.updateMany(
+        {
+          _id: { $in: booking.seats },
+          status: "reserved",
+          reservedBy: booking.user,
+        },
+        {
+          $set: {
+            status: "booked",
+            reservedBy: null,
+            expireAt: null,
+          },
+        },
+      );
+
+      if (result.modifiedCount !== booking.seats.length) {
+        console.warn("Seat mismatch after payment");
+      }
+
+      // ✅ QR بعد الدفع فقط
+      const qrToken = jwt.sign(
+        { bookingId: booking._id },
+        process.env.QR_SECRET,
+        { expiresIn: "6h" },
+      );
+
+      booking.qrCode = await QRCode.toDataURL(qrToken);
+
+      // ✅ Email بعد الدفع فقط
+      await sendTicketEmail(booking.email, booking);
+    } else {
+      await Seat.updateMany(
+        { _id: { $in: booking.seats } },
+        {
+          $set: {
+            status: "available",
+            reservedBy: null,
+            expireAt: null,
+          },
+        },
+      );
+    }
+
+    await booking.save();
+
+    return res.sendStatus(200);
+  } catch (err) {
+    console.error("WEBHOOK ERROR:", err);
+    return res.sendStatus(500);
   }
 };
 
 // done !
 async function refundPayment(transactionId, amountCents) {
   try {
-    // 1. احصل على token باستخدام API_KEY
+    if (!transactionId || !amountCents) {
+      throw new Error("Missing refund data");
+    }
+
     const auth = await axios.post("https://accept.paymob.com/api/auth/tokens", {
       api_key: process.env.PAYMOB_API_KEY,
     });
 
     const token = auth.data.token;
 
-    // 2. ابعت طلب refund (جزئي أو كامل)
-    const refund = await axios.post(
+    const res = await axios.post(
       "https://accept.paymob.com/api/acceptance/void_refund/refund",
-      { transaction_id: transactionId, amount_cents: amountCents },
-      { headers: { Authorization: `Bearer ${token}` } },
+      {
+        transaction_id: transactionId,
+        amount_cents: amountCents,
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
     );
 
-    return refund.data;
+    console.log("Refund response:", res.data);
+
+    if (!res.data || res.data.error_occured) {
+      throw new Error("Refund rejected by Paymob");
+    }
+
+    return {
+      success: true,
+      data: res.data,
+    };
   } catch (err) {
     console.error("❌ Refund failed:", err.response?.data || err.message);
-    return null;
+
+    return {
+      success: false,
+      error: err.message,
+    };
   }
 }
 
@@ -578,38 +836,57 @@ exports.cancelBooking = async (req, res) => {
     const userEmail = req.user.email?.toLowerCase();
     const now = new Date();
 
-    // 🔴 validate booking id
     if (!mongoose.Types.ObjectId.isValid(id)) {
       throw new Error("Invalid booking id");
     }
 
-    const booking = await Booking.findOne({ _id: id, deleted: false }) // ✅ شرط soft delete
+    const booking = await Booking.findOne({
+      _id: id,
+      deleted: false,
+    })
       .populate("trip")
       .session(session);
 
     if (!booking) throw new Error("Booking not found");
 
-    // 🚫 منع الإلغاء بعد الرحلة
-    if (booking.trip && new Date(booking.trip.departureDate) <= now) {
+    // 🔒 Lock
+    if (booking.status === "cancelled" || booking.status === "cancelling") {
+      throw new Error("Already cancelling/cancelled");
+    }
+
+    if (
+      booking.paymentStatus === "refunded" ||
+      booking.paymentStatus === "refund_pending"
+    ) {
+      throw new Error("Refund already in progress or completed");
+    }
+
+    booking.status = "cancelling";
+    await booking.save({ session });
+
+    // 🚫 بعد الرحلة
+    if (new Date(booking.trip.departureDate) <= now) {
       throw new Error("Cannot cancel after trip departure");
     }
 
-    // 🕒 شرط الاسترجاع قبل 24 ساعة من الرحلة
     const refundDeadline = new Date(booking.trip.departureDate);
     refundDeadline.setHours(refundDeadline.getHours() - 24);
     const allowRefund = now < refundDeadline;
+
+    let refundTasks = [];
 
     // =========================================================
     // 👤 OWNER → FULL CANCEL
     // =========================================================
     if (booking.user.toString() === userId) {
-      if (booking.status === "cancelled") {
-        throw new Error("Booking already cancelled");
-      }
-
-      // 🎯 release ALL seats
+      // 🎯 release seats
       await Seat.updateMany(
-        { _id: { $in: booking.seats }, status: "booked", deleted: false }, // ✅ شرط soft delete
+        {
+          _id: { $in: booking.seats },
+          status: "booked",
+          trip: booking.trip._id,
+          deleted: false,
+        },
         {
           $set: {
             status: "available",
@@ -621,123 +898,140 @@ exports.cancelBooking = async (req, res) => {
         { session },
       );
 
-      // 💰 refund logic (كامل)
-      if (booking.paymentStatus === "paid") {
-        if (allowRefund) {
-          const refundResult = await refundPayment(
-            booking.transactionId,
-            booking.passengers.reduce(
-              (sum, p) => sum + (p.ticketPrice || 0),
-              0,
-            ) * 100,
-          );
-          if (refundResult && refundResult.success) {
-            booking.paymentStatus = "refunded";
-            booking.refundedAt = now;
-          } else {
-            throw new Error("Refund request failed");
-          }
-        } else {
-          booking.paymentStatus = "non_refundable";
-        }
+      // 💰 refund
+      if (booking.paymentStatus === "paid" && allowRefund) {
+        const amount =
+          booking.passengers.reduce((sum, p) => sum + (p.ticketPrice || 0), 0) *
+          100;
+
+        refundTasks.push({
+          transactionId: booking.transactionId,
+          amount,
+          type: "full",
+        });
       }
 
       booking.status = "cancelled";
       booking.cancelledAt = now;
 
-      // 🔥 soft delete passengers
       booking.passengers.forEach((p) => {
         if (!p.cancelled) {
           p.cancelled = true;
           p.cancelledAt = now;
           p.cancelledBy = userId;
-          p.refunded = booking.paymentStatus === "refunded";
-          p.amountRefunded = p.ticketPrice || 0;
         }
       });
 
       await booking.save({ session });
-      await session.commitTransaction();
-      committed = true;
-
-      return sendRes(res, 200, true, "Booking fully cancelled");
     }
 
     // =========================================================
     // 👥 PASSENGER → PARTIAL CANCEL
     // =========================================================
-    const passengerIndex = booking.passengers.findIndex(
-      (p) => p.email?.toLowerCase() === userEmail,
-    );
-
-    if (passengerIndex === -1) throw new Error("Not authorized");
-
-    const passenger = booking.passengers[passengerIndex];
-    if (passenger.cancelled) throw new Error("Passenger already cancelled");
-
-    const seatId = passenger.seatId || booking.seats?.[passengerIndex];
-
-    if (seatId && mongoose.Types.ObjectId.isValid(seatId)) {
-      await Seat.updateOne(
-        { _id: seatId, status: "booked", deleted: false }, // ✅ شرط soft delete
-        {
-          $set: {
-            status: "available",
-            reservedBy: null,
-            expireAt: null,
-            bookedAt: null,
-          },
-        },
-        { session },
-      );
-    }
-
-    passenger.cancelled = true;
-    passenger.cancelledAt = now;
-    passenger.cancelledBy = userId;
-
-    // 💰 REFUND جزئي
-    if (booking.paymentStatus === "paid" && allowRefund) {
-      const refundAmount = (passenger.ticketPrice || 0) * 100;
-      const refundResult = await refundPayment(
-        booking.transactionId,
-        refundAmount,
+    else {
+      const index = booking.passengers.findIndex(
+        (p) => p.email?.toLowerCase() === userEmail,
       );
 
-      if (refundResult && refundResult.success) {
-        passenger.refunded = true;
-        passenger.refundedAt = now;
-        passenger.amountRefunded = passenger.ticketPrice || 0;
-      } else {
-        throw new Error("Refund request failed");
+      if (index === -1) throw new Error("Not authorized");
+
+      const passenger = booking.passengers[index];
+
+      if (passenger.cancelled) {
+        throw new Error("Already cancelled");
       }
-    }
 
-    const activePassengers = booking.passengers.filter((p) => !p.cancelled);
+      if (passenger.refunded || passenger.refundPending) {
+        throw new Error("Refund already processed");
+      }
 
-    // 🔥 لو كل الركاب اتلغوا → الغي الحجز كله
-    if (activePassengers.length === 0) {
-      booking.status = "cancelled";
+      const seatId = passenger.seatId;
+
+      if (seatId) {
+        await Seat.updateOne(
+          {
+            _id: seatId,
+            status: "booked",
+            trip: booking.trip._id,
+            deleted: false,
+          },
+          {
+            $set: {
+              status: "available",
+              reservedBy: null,
+              expireAt: null,
+              bookedAt: null,
+            },
+          },
+          { session },
+        );
+      }
+
+      passenger.cancelled = true;
+      passenger.cancelledAt = now;
+      passenger.cancelledBy = userId;
 
       if (booking.paymentStatus === "paid" && allowRefund) {
-        booking.paymentStatus = "refunded";
-        booking.refundedAt = now;
-      } else {
-        booking.paymentStatus = "non_refundable";
+        const amount = (passenger.ticketPrice || 0) * 100;
+
+        refundTasks.push({
+          transactionId: booking.transactionId,
+          amount,
+          passengerIndex: index,
+          type: "partial",
+        });
       }
+
+      const active = booking.passengers.filter((p) => !p.cancelled);
+
+      if (active.length === 0) {
+        booking.status = "cancelled";
+      }
+
+      await booking.save({ session });
     }
 
-    await booking.save({ session });
     await session.commitTransaction();
     committed = true;
 
-    return sendRes(res, 200, true, "Passenger cancelled successfully", {
-      remainingPassengers: activePassengers.length,
-      refunded: passenger.refunded || false,
-      amountRefunded: passenger.amountRefunded || 0,
-    });
+    // =========================================================
+    // 💰 EXECUTE REFUNDS AFTER COMMIT
+    // =========================================================
+    for (const task of refundTasks) {
+      const result = await refundPayment(task.transactionId, task.amount);
+
+      if (result && result.success) {
+        // ✅ refund requested (NOT completed)
+        if (task.type === "full") {
+          await Booking.findByIdAndUpdate(id, {
+            paymentStatus: "refund_pending",
+            refundRequestedAt: new Date(),
+          });
+        } else {
+          await Booking.updateOne(
+            { _id: id },
+            {
+              $set: {
+                [`passengers.${task.passengerIndex}.refundPending`]: true,
+                [`passengers.${task.passengerIndex}.refundRequestedAt`]:
+                  new Date(),
+                paymentStatus: "partially_refund_pending",
+              },
+            },
+          );
+        }
+      } else {
+        // ❌ refund failed
+        await Booking.findByIdAndUpdate(id, {
+          paymentStatus: "refund_failed",
+        });
+      }
+    }
+
+    return sendRes(res, 200, true, "Cancellation processed");
   } catch (err) {
     if (!committed) await session.abortTransaction();
+
     console.error("cancelBooking:", err);
     return sendRes(res, 500, false, err.message);
   } finally {
@@ -750,22 +1044,27 @@ exports.getMyBooks = async (req, res) => {
     const { page = 1, limit = 10 } = req.query;
 
     const pageNum = Math.max(Number(page), 1);
-    const limitNum = Math.min(Math.max(Number(limit), 1), 50); // 🔥 max limit حماية
+    const limitNum = Math.min(Math.max(Number(limit), 1), 50);
 
-    // 🔥 SAFE FILTER BUILD
-    const conditions = [{ user: req.user.id }];
+    const userId = req.user.id;
+    const userEmail = req.user.email?.toLowerCase().trim();
 
-    if (req.user.email) {
-      conditions.push({
-        passengers: {
-          $elemMatch: {
-            email: req.user.email.toLowerCase().trim(),
-          },
-        },
-      });
-    }
-
-    const filter = { $or: conditions };
+    // 🔥 FILTER (owner أو passenger)
+    const filter = {
+      $or: [
+        { user: userId },
+        ...(userEmail
+          ? [
+              {
+                passengers: {
+                  $elemMatch: { email: userEmail },
+                },
+              },
+            ]
+          : []),
+      ],
+      deleted: { $ne: true }, // ✅ مهم
+    };
 
     // 🔎 FETCH
     const bookings = await Booking.find(filter)
@@ -791,24 +1090,33 @@ exports.getMyBooks = async (req, res) => {
 
     // 🕒 format helper
     const formatTime = (d) =>
-      new Date(d).toLocaleTimeString("en-US", {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+      d
+        ? new Date(d).toLocaleTimeString("en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : null;
 
-    // 🎯 RESPONSE FORMAT
+    const now = new Date();
+
+    // 🎯 RESPONSE
     const formatted = bookings.map((b) => {
-      const isOwner = b.user?.toString() === req.user.id;
-      const userEmail = req.user.email?.toLowerCase();
+      const isOwner = b.user?.toString() === userId;
 
-      // 🔥 لو مش owner → نفلتر passenger
       let passengers = b.passengers || [];
 
+      // 🔥 filter لو مش owner
       if (!isOwner && userEmail) {
         passengers = passengers.filter(
           (p) => p.email && p.email.toLowerCase() === userEmail,
         );
       }
+
+      // 🔥 CHECK EXPIRE
+      const isExpired =
+        b.paymentStatus === "pending" &&
+        b.expiresAt &&
+        new Date(b.expiresAt) < now;
 
       return {
         bookingId: b._id,
@@ -833,12 +1141,15 @@ exports.getMyBooks = async (req, res) => {
         })),
 
         passengers,
+
         totalSeats: b.seats?.length || 0,
 
-        paymentStatus: b.paymentStatus,
+        paymentStatus: isExpired ? "expired" : b.paymentStatus,
+
+        expiresAt: b.expiresAt || null,
+
         bookedAt: b.createdAt,
 
-        // 🔥 helpful flag
         isOwner,
       };
     });
