@@ -542,69 +542,249 @@ exports.holdSeat = async (req, res) => {
 //     session.endSession();
 //   }
 // };
-exports.processAndConfirmPayment = async (req, res) => {
+// exports.processAndConfirmPayment = async (req, res) => {
+//   const session = await mongoose.startSession();
+//   let committed = false;
+
+//   try {
+//     session.startTransaction();
+
+//     const { seatIds, passengers } = req.body;
+
+//     if (!seatIds || !Array.isArray(seatIds) || seatIds.length === 0) {
+//       throw new Error("seatIds required");
+//     }
+
+//     if (!passengers || !Array.isArray(passengers)) {
+//       throw new Error("Passengers array required");
+//     }
+
+//     if (passengers.length !== seatIds.length) {
+//       throw new Error("Passengers must match number of seats");
+//     }
+
+//     for (const p of passengers) {
+//       if (!p.name) throw new Error("Passenger name required");
+//     }
+
+//     const now = new Date();
+//     const expireAt = new Date(Date.now() + 30 * 60 * 1000);
+
+//     const seats = await Seat.find({
+//       _id: { $in: seatIds },
+//       $or: [{ deleted: false }, { deleted: { $exists: false } }],
+//     }).session(session);
+
+//     if (seats.length !== seatIds.length) {
+//       throw new Error("Invalid seats");
+//     }
+
+//     const tripId = seats[0].trip.toString();
+
+//     if (!seats.every((s) => s.trip.toString() === tripId)) {
+//       throw new Error("Seats must belong to same trip");
+//     }
+
+//     for (const s of seats) {
+//       if (s.status === "booked") {
+//         throw new Error(`Seat ${s.seatNumber} already booked`);
+//       }
+
+//       if (s.status === "reserved") {
+//         if (s.expireAt && s.expireAt < now) continue;
+
+//         if (s.reservedBy?.toString() !== req.user.id) {
+//           throw new Error(`Seat ${s.seatNumber} reserved by another user`);
+//         }
+//       }
+//     }
+
+//     const totalPrice = seats.reduce((sum, s) => sum + (s.price || 0), 0);
+
+//     const updated = await Seat.updateMany(
+//       {
+//         _id: { $in: seatIds },
+//         status: { $ne: "booked" },
+//         $or: [
+//           { status: "available" },
+//           {
+//             status: "reserved",
+//             reservedBy: req.user.id,
+//             expireAt: { $gt: now },
+//           },
+//           {
+//             status: "reserved",
+//             expireAt: { $lte: now },
+//           },
+//         ],
+//       },
+//       {
+//         $set: {
+//           status: "reserved",
+//           reservedBy: req.user.id,
+//           expireAt,
+//         },
+//       },
+//       { session },
+//     );
+
+//     if (updated.modifiedCount !== seatIds.length) {
+//       throw new Error("Some seats not available");
+//     }
+
+//     const bookingCode = "BOOK_" + Date.now();
+
+//     const [booking] = await Booking.create(
+//       [
+//         {
+//           user: req.user.id,
+//           email: req.user.email, // ✅ مهم للويبهوك
+//           trip: tripId,
+//           seats: seatIds,
+//           bookingCode,
+//           passengers: passengers.map((p, i) => ({
+//             name: p.name,
+//             age: p.age || null,
+//             gender: p.gender || null,
+//             nationalId: p.nationalId || null,
+//             phone: p.phone || null,
+//             email: p.email?.toLowerCase().trim() || null,
+//             seatId: seatIds[i],
+//             ticketPrice: seats[i].price || 0,
+//             ticketCode: "TICKET_" + seatIds[i] + "_" + Date.now(),
+//           })),
+//           paymentStatus: "pending",
+//           transactionId: null,
+//           paidAt: null,
+//           expiresAt: expireAt,
+//           qrCode: null, // ❌ مفيش QR هنا
+//           deleted: false,
+//         },
+//       ],
+//       { session },
+//     );
+
+//     await User.findByIdAndUpdate(
+//       req.user.id,
+//       { $push: { history: booking._id } },
+//       { session },
+//     );
+
+//     await session.commitTransaction();
+//     committed = true;
+
+//     return sendRes(res, 200, true, "Booking created (pending payment)", {
+//       booking: {
+//         id: booking._id,
+//         totalPrice,
+//         bookingCode,
+//         paymentStatus: booking.paymentStatus,
+//         expiresAt: expireAt,
+//       },
+//     });
+//   } catch (err) {
+//     if (!committed) await session.abortTransaction();
+//     console.error("BOOKING ERROR:", err);
+//     return sendRes(res, 500, false, err.message);
+//   } finally {
+//     session.endSession();
+//   }
+// };
+exports.confirmPayment = async (req, res) => {
   const session = await mongoose.startSession();
   let committed = false;
+
+  const SKIP_PAYMENT = process.env.SKIP_PAYMENT === "true";
 
   try {
     session.startTransaction();
 
-    const { seatIds, passengers } = req.body;
+    let { seatIds, passengers, transactionId } = req.body;
 
+    // 🔴 VALIDATION
     if (!seatIds || !Array.isArray(seatIds) || seatIds.length === 0) {
       throw new Error("seatIds required");
     }
-
     if (!passengers || !Array.isArray(passengers)) {
       throw new Error("Passengers array required");
     }
-
     if (passengers.length !== seatIds.length) {
       throw new Error("Passengers must match number of seats");
     }
-
     for (const p of passengers) {
       if (!p.name) throw new Error("Passenger name required");
     }
-
-    const now = new Date();
-    const expireAt = new Date(Date.now() + 30 * 60 * 1000);
-
-    const seats = await Seat.find({
-      _id: { $in: seatIds },
-      $or: [{ deleted: false }, { deleted: { $exists: false } }],
-    }).session(session);
-
-    if (seats.length !== seatIds.length) {
-      throw new Error("Invalid seats");
+    if (!transactionId && !SKIP_PAYMENT) {
+      throw new Error("Transaction ID required");
+    }
+    if (SKIP_PAYMENT && !transactionId) {
+      transactionId = "TEST_" + Date.now();
     }
 
-    const tripId = seats[0].trip.toString();
+    const now = new Date();
 
+    // 🚨 prevent replay attack
+    if (!SKIP_PAYMENT) {
+      const existingBooking = await Booking.findOne({ transactionId }).session(
+        session,
+      );
+      if (existingBooking) throw new Error("Transaction already used");
+    }
+
+    // 🔒 GET SEATS
+    const seats = await Seat.find({ _id: { $in: seatIds } }).session(session);
+    if (seats.length !== seatIds.length) throw new Error("Invalid seats");
+
+    // 🚨 same trip check
+    const tripId = seats[0].trip.toString();
     if (!seats.every((s) => s.trip.toString() === tripId)) {
       throw new Error("Seats must belong to same trip");
     }
 
+    // 🔥 VALIDATION (availability)
     for (const s of seats) {
-      if (s.status === "booked") {
+      if (s.status === "booked")
         throw new Error(`Seat ${s.seatNumber} already booked`);
-      }
-
       if (s.status === "reserved") {
-        if (s.expireAt && s.expireAt < now) continue;
-
+        if (s.expireAt < now)
+          throw new Error(`Seat ${s.seatNumber} reservation expired`);
         if (s.reservedBy?.toString() !== req.user.id) {
           throw new Error(`Seat ${s.seatNumber} reserved by another user`);
         }
       }
     }
 
-    const totalPrice = seats.reduce((sum, s) => sum + (s.price || 0), 0);
+    // 💰 PRICE
+    const totalPrice = seats.reduce((sum, s) => sum + s.price, 0);
 
+    // 💳 PAYMENT CHECK
+    if (!SKIP_PAYMENT) {
+      const auth = await axios.post(
+        "https://accept.paymob.com/api/auth/tokens",
+        {
+          api_key: process.env.PAYMOB_API_KEY,
+        },
+      );
+      const token = auth.data.token;
+
+      const trx = await axios.get(
+        `https://accept.paymob.com/api/acceptance/transactions/${transactionId}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+
+      const payment = trx.data;
+      if (!payment || !payment.success || payment.pending)
+        throw new Error("Payment not valid");
+      if (payment.amount_cents !== totalPrice * 100)
+        throw new Error("Amount mismatch");
+    } else {
+      console.log("⚠️ TEST MODE: Payment skipped");
+    }
+
+    // 🔥 ATOMIC UPDATE (BOOK SEATS)
     const updated = await Seat.updateMany(
       {
         _id: { $in: seatIds },
-        status: { $ne: "booked" },
         $or: [
           { status: "available" },
           {
@@ -612,171 +792,204 @@ exports.processAndConfirmPayment = async (req, res) => {
             reservedBy: req.user.id,
             expireAt: { $gt: now },
           },
-          {
-            status: "reserved",
-            expireAt: { $lte: now },
-          },
         ],
       },
       {
         $set: {
-          status: "reserved",
-          reservedBy: req.user.id,
-          expireAt,
+          status: "booked",
+          reservedBy: null,
+          expireAt: null,
+          bookedAt: now,
         },
       },
       { session },
     );
+    if (updated.modifiedCount !== seatIds.length)
+      throw new Error("Some seats are no longer available");
 
-    if (updated.modifiedCount !== seatIds.length) {
-      throw new Error("Some seats not available");
-    }
-
-    const bookingCode = "BOOK_" + Date.now();
+    // 🎟️ CREATE BOOKING
+    const bookingCode = "BOOK_" + Date.now(); // كود رئيسي للحجز
 
     const [booking] = await Booking.create(
       [
         {
           user: req.user.id,
-          email: req.user.email, // ✅ مهم للويبهوك
           trip: tripId,
           seats: seatIds,
-          bookingCode,
-          passengers: passengers.map((p, i) => ({
-            name: p.name,
-            age: p.age || null,
-            gender: p.gender || null,
-            nationalId: p.nationalId || null,
-            phone: p.phone || null,
-            email: p.email?.toLowerCase().trim() || null,
-            seatId: seatIds[i],
-            ticketPrice: seats[i].price || 0,
-            ticketCode: "TICKET_" + seatIds[i] + "_" + Date.now(),
-          })),
-          paymentStatus: "pending",
-          transactionId: null,
-          paidAt: null,
-          expiresAt: expireAt,
-          qrCode: null, // ❌ مفيش QR هنا
-          deleted: false,
+          bookingCode, // 🔥 الكود الرئيسي
+
+          passengers: passengers.map((p, i) => {
+            const seatId = seatIds[i];
+            if (!mongoose.Types.ObjectId.isValid(seatId))
+              throw new Error("Invalid seat mapping");
+
+            return {
+              name: p.name,
+              age: p.age || null,
+              gender: p.gender || null,
+              nationalId: p.nationalId || null,
+              phone: p.phone || null,
+              email: p.email?.toLowerCase().trim() || null,
+              seatId,
+              ticketPrice: seats[i].price, // 🔥 سعر التذكرة
+              ticketCode: "TICKET_" + seatId + "_" + Date.now(), // 🔥 كود فردي لكل راكب
+            };
+          }),
+
+          paymentStatus: "paid",
+          transactionId,
+          paidAt: now,
         },
       ],
       { session },
     );
 
+    // 🎫 QR
+    const qrToken = jwt.sign(
+      { bookingId: booking._id },
+      process.env.QR_SECRET,
+      { expiresIn: "6h" },
+    );
+    booking.qrCode = await QRCode.toDataURL(qrToken);
+    await booking.save({ session });
+
+    // 🗂️ USER HISTORY
     await User.findByIdAndUpdate(
       req.user.id,
       { $push: { history: booking._id } },
       { session },
     );
 
+    // ✅ COMMIT
     await session.commitTransaction();
     committed = true;
 
-    return sendRes(res, 200, true, "Booking created (pending payment)", {
+    // 📧 EMAIL
+    const emails = passengers
+      .map((p) => p.email)
+      .filter((email) => email && email.trim() !== "");
+    if (emails.length === 0 && req.user?.email) emails.push(req.user.email);
+
+    if (emails.length > 0) {
+      try {
+        await sendTicketEmail(emails.join(","), {
+          userName: req.user?.name || "Passenger",
+          seatNumbers: seats.map((s) => s.seatNumber),
+          passengers,
+          totalPrice,
+          qrCode: booking.qrCode,
+          bookingCode, // 🔥 الكود الرئيسي يظهر في الإيميل
+        });
+      } catch (emailErr) {
+        console.error("❌ Email failed:", emailErr.message);
+      }
+    }
+
+    return sendRes(res, 200, true, "Booking confirmed", {
       booking: {
         id: booking._id,
+        trip: booking.trip,
+        seats: booking.seats,
+        passengers: booking.passengers,
         totalPrice,
-        bookingCode,
-        paymentStatus: booking.paymentStatus,
-        expiresAt: expireAt,
+        bookingCode, // 🔥 الكود الرئيسي في الرد
       },
     });
   } catch (err) {
     if (!committed) await session.abortTransaction();
-    console.error("BOOKING ERROR:", err);
+    console.error("CONFIRM PAYMENT ERROR:", err);
     return sendRes(res, 500, false, err.message);
   } finally {
     session.endSession();
   }
 };
 // new
-exports.paymobWebhook = async (req, res) => {
-  try {
-    const data = req.body;
+// exports.paymobWebhook = async (req, res) => {
+//   try {
+//     const data = req.body;
 
-    const isSuccess =
-      data?.obj?.success === true && data?.obj?.is_auth === true;
+//     const isSuccess =
+//       data?.obj?.success === true && data?.obj?.is_auth === true;
 
-    const transactionId = data?.obj?.id;
-    const bookingId = data?.obj?.order?.merchant_order_id;
+//     const transactionId = data?.obj?.id;
+//     const bookingId = data?.obj?.order?.merchant_order_id;
 
-    if (!bookingId || !transactionId) {
-      return res.sendStatus(400);
-    }
+//     if (!bookingId || !transactionId) {
+//       return res.sendStatus(400);
+//     }
 
-    const booking = await Booking.findOne({
-      _id: bookingId,
-    });
+//     const booking = await Booking.findOne({
+//       _id: bookingId,
+//     });
 
-    if (!booking) return res.sendStatus(200);
+//     if (!booking) return res.sendStatus(200);
 
-    // ✅ منع التكرار (idempotent)
-    if (booking.paymentStatus === "paid") {
-      return res.sendStatus(200);
-    }
+//     // ✅ منع التكرار (idempotent)
+//     if (booking.paymentStatus === "paid") {
+//       return res.sendStatus(200);
+//     }
 
-    if (booking.expiresAt < new Date()) {
-      return res.sendStatus(200);
-    }
+//     if (booking.expiresAt < new Date()) {
+//       return res.sendStatus(200);
+//     }
 
-    // 🔄 تحديث الحالة
-    booking.paymentStatus = isSuccess ? "paid" : "failed";
-    booking.transactionId = transactionId;
-    booking.paidAt = isSuccess ? new Date() : null;
+//     // 🔄 تحديث الحالة
+//     booking.paymentStatus = isSuccess ? "paid" : "failed";
+//     booking.transactionId = transactionId;
+//     booking.paidAt = isSuccess ? new Date() : null;
 
-    if (isSuccess) {
-      const result = await Seat.updateMany(
-        {
-          _id: { $in: booking.seats },
-          status: "reserved",
-          reservedBy: booking.user,
-        },
-        {
-          $set: {
-            status: "booked",
-            reservedBy: null,
-            expireAt: null,
-          },
-        },
-      );
+//     if (isSuccess) {
+//       const result = await Seat.updateMany(
+//         {
+//           _id: { $in: booking.seats },
+//           status: "reserved",
+//           reservedBy: booking.user,
+//         },
+//         {
+//           $set: {
+//             status: "booked",
+//             reservedBy: null,
+//             expireAt: null,
+//           },
+//         },
+//       );
 
-      if (result.modifiedCount !== booking.seats.length) {
-        console.warn("Seat mismatch after payment");
-      }
+//       if (result.modifiedCount !== booking.seats.length) {
+//         console.warn("Seat mismatch after payment");
+//       }
 
-      // ✅ QR بعد الدفع فقط
-      const qrToken = jwt.sign(
-        { bookingId: booking._id },
-        process.env.QR_SECRET,
-        { expiresIn: "6h" },
-      );
+//       // ✅ QR بعد الدفع فقط
+//       const qrToken = jwt.sign(
+//         { bookingId: booking._id },
+//         process.env.QR_SECRET,
+//         { expiresIn: "6h" },
+//       );
 
-      booking.qrCode = await QRCode.toDataURL(qrToken);
+//       booking.qrCode = await QRCode.toDataURL(qrToken);
 
-      // ✅ Email بعد الدفع فقط
-      await sendTicketEmail(booking.email, booking);
-    } else {
-      await Seat.updateMany(
-        { _id: { $in: booking.seats } },
-        {
-          $set: {
-            status: "available",
-            reservedBy: null,
-            expireAt: null,
-          },
-        },
-      );
-    }
+//       // ✅ Email بعد الدفع فقط
+//       await sendTicketEmail(booking.email, booking);
+//     } else {
+//       await Seat.updateMany(
+//         { _id: { $in: booking.seats } },
+//         {
+//           $set: {
+//             status: "available",
+//             reservedBy: null,
+//             expireAt: null,
+//           },
+//         },
+//       );
+//     }
 
-    await booking.save();
+//     await booking.save();
 
-    return res.sendStatus(200);
-  } catch (err) {
-    console.error("WEBHOOK ERROR:", err);
-    return res.sendStatus(500);
-  }
-};
+//     return res.sendStatus(200);
+//   } catch (err) {
+//     console.error("WEBHOOK ERROR:", err);
+//     return res.sendStatus(500);
+//   }
+// };
 
 // done !
 async function refundPayment(transactionId, amountCents) {

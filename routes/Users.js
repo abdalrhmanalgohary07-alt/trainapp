@@ -12,7 +12,7 @@ router.get("/stations", ...userOnly, usersController.getAllStations);
 router.get("/trips/:tripId/seats", ...userOnly, usersController.getSeatsByTrip);
 router.post("/seats/:seatId/hold", ...userOnly, usersController.holdSeat);
 
-router.post("/payment", ...userOnly, usersController.processAndConfirmPayment);
+router.post("/payment", ...userOnly, usersController.confirmPayment);
 router.post("/payment/confirm", ...userOnly, usersController.paymobWebhook);
 router.get("/bookings", ...userOnly, usersController.getMyBooks);
 router.delete("/bookings/:id", ...userOnly, usersController.cancelBooking);
