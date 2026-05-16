@@ -48,15 +48,24 @@ const generateTalgoSeats = (train, tripId, basePrice = 0) => {
   // دالة مساعدة لإضافة كرسي
   const pushSeat = (classType, row, position) => {
     seats.push({
+<<<<<<< HEAD
       train: train._id, // ✅ ObjectId القطار
       trip: tripId, // ✅ ObjectId الرحلة
       seatNumber: seatNumber++,
+=======
+      trip: tripId,
+      seatNumber: seatNumber++, // ✅ بدل number
+>>>>>>> 0d4650666c390957420359fbdb8952095dc3ba10
       classType,
       status: "available",
       price: priceMap[classType] || basePrice,
       row,
       position,
+<<<<<<< HEAD
       trainType: train.type, // نوع القطار (للمرجعية فقط)
+=======
+      trainType: train.type,
+>>>>>>> 0d4650666c390957420359fbdb8952095dc3ba10
     });
   };
 
