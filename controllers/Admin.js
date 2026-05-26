@@ -26,6 +26,112 @@ const send = (
     data,
   });
 };
+<<<<<<< HEAD
+=======
+
+const generateTalgoSeats = (train, tripId, basePrice = 0) => {
+  let seatNumber = 1;
+  const seats = [];
+
+  // زيادات السعر حسب نوع القطار أو الكلاس
+  const priceMap = {
+    VIP: basePrice + 200,
+    Spanish: basePrice + 150,
+    French: basePrice + 100,
+    Russian: basePrice + 50,
+    Talgo: basePrice,
+    First: basePrice + 100,
+    Second: basePrice,
+  };
+
+  // دالة مساعدة لإضافة كرسي
+  const pushSeat = (classType, row, position) => {
+    seats.push({
+<<<<<<< HEAD
+      train: train._id, // ✅ ObjectId القطار
+      trip: tripId, // ✅ ObjectId الرحلة
+      seatNumber: seatNumber++,
+=======
+      trip: tripId,
+      seatNumber: seatNumber++, // ✅ بدل number
+>>>>>>> 0d4650666c390957420359fbdb8952095dc3ba10
+      classType,
+      status: "available",
+      price: priceMap[classType] || basePrice,
+      row,
+      position,
+<<<<<<< HEAD
+      trainType: train.type, // نوع القطار (للمرجعية فقط)
+=======
+      trainType: train.type,
+>>>>>>> 0d4650666c390957420359fbdb8952095dc3ba10
+    });
+  };
+
+  // ✅ توليد المقاعد الأساسية حسب العدد الكلي للقطار
+  if (train.seats && train.seats > 0) {
+    for (let i = 1; i <= train.seats; i++) {
+      pushSeat(train.type, Math.ceil(i / 4), i % 4 === 0 ? "aisle" : "window");
+    }
+  }
+
+  // =====================
+  // SECOND CLASS (Talgo 2-2 zigzag)
+  // =====================
+  if (train.classes?.Second) {
+    const total = train.classes.Second;
+    let created = 0;
+    let row = 1;
+
+    while (created < total) {
+      const isReversed = row % 2 === 0;
+      const layout = isReversed
+        ? ["window", "aisle", "aisle", "window"].reverse()
+        : ["window", "aisle", "aisle", "window"];
+
+      for (let pos of layout) {
+        if (created >= total) break;
+        pushSeat("Second", row, pos);
+        created++;
+      }
+      row++;
+    }
+  }
+
+  // =====================
+  // FIRST CLASS (Talgo 2+1)
+  // =====================
+  if (train.classes?.First) {
+    const total = train.classes.First;
+    let created = 0;
+    let row = 1;
+
+    while (created < total) {
+      const layout = ["window", "aisle", "window"];
+      for (let pos of layout) {
+        if (created >= total) break;
+        pushSeat("First", row, pos);
+        created++;
+      }
+      row++;
+    }
+  }
+
+  // =====================
+  // VIP (simple 1-1)
+  // =====================
+  if (train.classes?.VIP) {
+    const total = train.classes.VIP;
+    for (let i = 0; i < total; i++) {
+      pushSeat("VIP", Math.floor(i / 2) + 1, i % 2 === 0 ? "window" : "aisle");
+    }
+  }
+
+  return seats;
+};
+
+// ===== Create =====
+>>>>>>> 5c85004168a9b2937b627e2300cc7c235e2cf9db
 exports.createStations = async (req, res) => {
   try {
     const { stations } = req.body;

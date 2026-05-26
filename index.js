@@ -61,7 +61,11 @@ const authLimiter = rateLimit({
 app.use(`${API_PREFIX}/email`, authLimiter);
 
 // Middleware
+<<<<<<< HEAD
+app.use(express.json({ limit: "10mb" }));
+=======
 app.use(express.json({ limit: "10kb" }));
+>>>>>>> 0d4650666c390957420359fbdb8952095dc3ba10
 app.use(express.urlencoded({ extended: true }));
 app.use(morgan("dev"));
 app.use(compression());
@@ -73,9 +77,17 @@ app.use(cors());
 // // ✅ استيراد الكونترولر
 // const { paymobWebhook } = require("./controllers/User");
 
+<<<<<<< HEAD
 // // 👇 هنا تحط الـ webhook route
 // app.post("/api/paymob/webhook", paymobWebhook);
+=======
+<<<<<<< HEAD
+=======
+// 👇 هنا تحط الـ webhook route
+app.post("/api/paymob/webhook", paymobWebhook);
+>>>>>>> 5c85004168a9b2937b627e2300cc7c235e2cf9db
 
+>>>>>>> 0d4650666c390957420359fbdb8952095dc3ba10
 const notFound = (req, res, next) => {
   res.status(404).json({
     success: false,

@@ -12,6 +12,7 @@ const updateAllTrips = async () => {
   try {
     console.log("Updating all trips to start from today...");
 
+<<<<<<< HEAD
     const trips = await Trip.find().sort({ departureDate: 1 });
     if (!trips.length) {
       console.log("No trips found");
@@ -85,6 +86,12 @@ router.post(
 
 router.post("/bookings", ...userOnly, ServicesController.getMyBookById);
 router.delete("/bookings/:id", ServicesController.cancelBooking);
+=======
+router.post("/payment", ...userOnly, usersController.confirmPayment);
+// router.post("/payment/confirm", ...userOnly, usersController.paymobWebhook);
+router.get("/bookings", ...userOnly, usersController.getMyBooks);
+router.delete("/bookings/:id", ...userOnly, usersController.cancelBooking);
+>>>>>>> 5c85004168a9b2937b627e2300cc7c235e2cf9db
 
 module.exports = router;
 
