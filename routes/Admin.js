@@ -8,7 +8,7 @@ const adminOnly = [authMiddleware, authorizeRole(["admin"])];
 // ===== Create =====
 router.post("/trains", ...adminOnly, AdminController.createTrains);
 router.post("/train", ...adminOnly, AdminController.createTrain);
-router.post("/trips", ...adminOnly, AdminController.createTrips);
+router.post("/trips", ...adminOnly, AdminController.createTripsWithStops);
 router.post("/trip", ...adminOnly, AdminController.createTrip);
 router.post("/seats", ...adminOnly, AdminController.adminManageSeats);
 router.post("/stations", ...adminOnly, AdminController.createStations);
@@ -21,6 +21,7 @@ router.get(
   AdminController.getSeatsByTrainId,
 );
 
+//?  this is my personal route
 router.get("/trips", ...adminOnly, AdminController.getAllTrips);
 router.get("/users", ...adminOnly, AdminController.getAllUsers);
 router.get("/trip/:id", ...adminOnly, AdminController.getTripById);
@@ -61,6 +62,17 @@ module.exports = router;
 //! NumberOfMethods :- 27
 //----------------------
 
+/**
+ * Version: 1.118.1 (user setup)
+Commit: 034f571df509819cc10b0c8129f66ef77a542f0e
+Date: 2026-04-29T17:36:44+03:00
+Electron: 39.8.8
+ElectronBuildId: 13870025
+Chromium: 142.0.7444.265
+Node.js: 22.22.1
+V8: 14.2.231.22-electron.0
+OS: Windows_NT x64 10.0.19045
+ */
 // ===== CREATE =====
 //? 1- createStations
 //? 2- createStation

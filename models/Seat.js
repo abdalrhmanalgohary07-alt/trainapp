@@ -2,69 +2,30 @@ const mongoose = require("mongoose");
 
 const seatSchema = new mongoose.Schema(
   {
-    trip: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "Trip",
-      required: true,
-      index: true,
-    },
     train: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Train",
       required: true,
       index: true,
     },
-
-    seatNumber: {
-      type: Number,
-      required: true,
-      min: 1,
-    },
-
-    classType: {
-      type: String,
-      enum: ["VIP", "First", "Second"],
+    trip: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Trip", // لازم يكون موجود علشان populate("trip") يشتغل
       required: true,
       index: true,
     },
-
-    price: {
-      type: Number,
-      required: true,
-      min: 0,
-    },
-
+    seatNumber: { type: Number, required: true },
+    seatType: { type: String, default: "standard" },
     status: {
       type: String,
       enum: ["available", "reserved", "booked"],
       default: "available",
-      index: true,
     },
-
-    reservedBy: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
-      default: null,
-      index: true,
-    },
-
-    reservedAt: Date,
-
-    expireAt: {
-      type: Date,
-      index: true, // 🔥 used for TTL
-    },
-    bookedAt: Date,
-    deleted: { type: Boolean, default: false, index: true }, // ✅ soft delete flag,
+    reservedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    price: { type: Number },
+    deleted: { type: Boolean, default: false },
   },
   { timestamps: true },
 );
-
-// ✅ UNIQUE seat per trip
-seatSchema.index({ trip: 1, seatNumber: 1 }, { unique: true });
-
-// ✅ fast filtering
-seatSchema.index({ trip: 1, status: 1 });
-seatSchema.index({ trip: 1, classType: 1 });
 
 module.exports = mongoose.model("Seat", seatSchema);

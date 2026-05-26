@@ -370,7 +370,7 @@ exports.forgotPassword = async (req, res) => {
 };
 exports.resetPassword = async (req, res) => {
   try {
-    const { email, otp, newPassword } = req.body;
+    const { email, otp, password } = req.body;
 
     const normalizedEmail = email.toLowerCase().trim();
     const user = await User.findOne({ email: normalizedEmail });
@@ -400,11 +400,11 @@ exports.resetPassword = async (req, res) => {
       return sendRes(res, 400, false, "Invalid OTP");
     }
 
-    if (!newPassword || newPassword.length < 8) {
+    if (!password || password.length < 8) {
       return sendRes(res, 400, false, "Password must be at least 8 characters");
     }
 
-    user.password = await bcrypt.hash(newPassword, 12);
+    user.password = await bcrypt.hash(password, 12);
 
     // 🔥 clear OTP
     user.otp = null;

@@ -2,6 +2,12 @@ const mongoose = require("mongoose");
 
 const tripSchema = new mongoose.Schema(
   {
+    route: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Route",
+      required: true,
+    },
+
     train: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Train",
@@ -20,48 +26,34 @@ const tripSchema = new mongoose.Schema(
       required: true,
     },
 
-    departureDate: {
-      type: Date,
-      required: true,
-      index: true,
-    },
+    fromIndex: { type: Number, required: true },
+    toIndex: { type: Number, required: true },
 
-    arrivalDate: {
-      type: Date,
-      required: true,
-    },
+    departureDate: { type: Date, required: true },
+    arrivalDate: { type: Date, required: true },
 
-    price: {
-      type: Number,
-      required: true,
-    },
+    durationMinutes: { type: Number, required: true },
+
+    price: { type: Number, required: true },
+
+    routeStops: [
+      {
+        station: { type: mongoose.Schema.Types.ObjectId, ref: "Station" },
+        arrivalTime: Date,
+        departureTime: Date,
+        order: Number,
+      },
+    ],
 
     status: {
       type: String,
-      enum: ["scheduled", "cancelled", "completed"],
       default: "scheduled",
-      index: true,
     },
-    deleted: { type: Boolean, default: false, index: true },
-    stops: [
-      {
-        station: {
-          type: mongoose.Schema.Types.ObjectId,
-          ref: "Station",
-        },
-        arrivalTime: Date,
-        departureTime: Date,
-      },
-    ],
-  },
 
+    archived: { type: Boolean, default: false },
+    deleted: { type: Boolean, default: false },
+  },
   { timestamps: true },
 );
-
-tripSchema.index({
-  fromStation: 1,
-  toStation: 1,
-  departureDate: 1,
-});
 
 module.exports = mongoose.model("Trip", tripSchema);

@@ -1,6 +1,12 @@
+require("dns").setDefaultResultOrder("ipv4first");
+console.log(process.env.MONGO_URI);
+
 if (process.env.NODE_ENV !== "production") {
   require("dotenv").config();
 }
+// app.js
+
+require("./cron/tripCron");
 const mongoose = require("mongoose");
 const express = require("express");
 const helmet = require("helmet");
@@ -64,11 +70,11 @@ app.use(compression());
 
 app.use(cors());
 
-// ✅ استيراد الكونترولر
-const { paymobWebhook } = require("./controllers/User");
+// // ✅ استيراد الكونترولر
+// const { paymobWebhook } = require("./controllers/User");
 
-// 👇 هنا تحط الـ webhook route
-app.post("/api/paymob/webhook", paymobWebhook);
+// // 👇 هنا تحط الـ webhook route
+// app.post("/api/paymob/webhook", paymobWebhook);
 
 const notFound = (req, res, next) => {
   res.status(404).json({
@@ -102,6 +108,7 @@ requiredEnv.forEach((key) => {
   }
 });
 
+// mongodb://saabdol0100_db_user:evdRfWofTA60cqw5@ac-runubl4-shard-00-00.x00r3ba.mongodb.net:27017,ac-runubl4-shard-00-01.x00r3ba.mongodb.net:27017,ac-runubl4-shard-00-02.x00r3ba.mongodb.net:27017/trainbooking?ssl=true&replicaSet=atlas-ib7qsk-shard-0&authSource=admin&retryWrites=true&w=majority&appName=Cluster0
 // DATABASE
 mongoose
   .connect(process.env.MONGO_URI, {
@@ -218,3 +225,66 @@ process.on("uncaughtException", (err) => {
 });
 
 module.exports = app;
+const updateAllTrips = async () => {
+  try {
+    console.log("Updating all trips to start from today...");
+
+    const trips = await Trip.find().sort({ departureDate: 1 });
+    if (!trips.length) {
+      console.log("No trips found");
+      return;
+    }
+
+    const today = new Date();
+    today.setHours(7, 0, 0, 0); // أول رحلة الساعة 7 صباحًا
+
+    for (let i = 0; i < trips.length && i < 30; i++) {
+      const newDeparture = new Date(today);
+      newDeparture.setDate(today.getDate() + i);
+
+      const newArrival = new Date(newDeparture.getTime() + 12 * 60 * 60 * 1000);
+
+      // تزحزح الـ stops بنفس الفرق
+      const updatedStops = trips[i].stops.map((stop) => {
+        const diffDays =
+          (newDeparture - new Date(trips[i].departureDate)) /
+          (1000 * 60 * 60 * 24);
+        const arrival = new Date(stop.arrivalTime);
+        const departure = new Date(stop.departureTime);
+        arrival.setDate(arrival.getDate() + diffDays);
+        departure.setDate(departure.getDate() + diffDays);
+        return { ...stop, arrivalTime: arrival, departureTime: departure };
+      });
+
+      await Trip.updateOne(
+        { _id: trips[i]._id },
+        {
+          departureDate: newDeparture,
+          arrivalDate: newArrival,
+          stops: updatedStops,
+          deleted: false,
+          status: "scheduled",
+          updatedAt: new Date(),
+        },
+      );
+    }
+
+    console.log("All trips updated to start from today");
+  } catch (err) {
+    console.error("Error updating trips:", err.message);
+  }
+};
+
+// ????
+/**
+ 
+SRV : service record 
+flush : clear completley / in force 
+ipconfig : 
+flushdns 
+netsh : network shell 
+windsock reset dns : windows socket reset 
+
+*/
+
+// auth with link to vefiy pass instead 1 step 2 step otp
