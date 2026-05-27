@@ -1,233 +1,117 @@
-const mongoose = require("mongoose");
-const { randomUUID } = require("crypto");
+const mongoose = require('mongoose')
+const { randomUUID } = require('crypto')
 
 const bookingSchema = new mongoose.Schema(
   {
-    // =========================================
-    // USER
-    // =========================================
     user: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
-      required: true,
+      ref: 'User',
+      required: false, // ✅ مش إلزامي
       index: true,
+      default: null,
     },
 
-    // =========================================
-    // TRIP (FULL ROUTE ONLY)
-    // =========================================
     trip: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "Trip",
+      ref: 'Trip',
       required: true,
       index: true,
     },
 
-    // =========================================
-    // SEGMENT-BASED SEATS (🔥 FIX)
-    // =========================================
     bookingSegments: [
       {
         seat: {
           type: mongoose.Schema.Types.ObjectId,
-          ref: "Seat",
-          required: true,
+          ref: 'Seat',
+          required: false,
         },
-
         fromStation: {
           type: mongoose.Schema.Types.ObjectId,
-          ref: "Station",
-          required: true,
+          ref: 'Station',
+          required: false,
         },
-
         toStation: {
           type: mongoose.Schema.Types.ObjectId,
-          ref: "Station",
-          required: true,
+          ref: 'Station',
+          required: false,
         },
-
-        fromIndex: {
-          type: Number,
-          required: true,
-        },
-
-        toIndex: {
-          type: Number,
-          required: true,
-        },
-
-        price: {
-          type: Number,
-          required: true,
-        },
+        fromIndex: { type: Number, required: false },
+        toIndex: { type: Number, required: false },
+        price: { type: Number, required: false },
       },
     ],
 
-    // =========================================
-    // PASSENGERS (FIXED LINK)
-    // =========================================
     passengers: [
       {
-        name: {
-          type: String,
-          required: true,
-          trim: true,
-        },
-
+        name: { type: String, required: true, trim: true },
         middleName: String,
         phone: String,
         email: { type: String, lowercase: true, trim: true },
-
         nationalId: String,
         nationality: String,
         profileType: String,
         age: Number,
+        gender: { type: String, enum: ['male', 'female'] },
 
-        gender: {
-          type: String,
-          enum: ["male", "female"],
-        },
+        bookingSegmentIndex: { type: Number, default: 0 }, // ✅ النظام يضيفها تلقائيًا
+        ticketCode: { type: String, index: true },
+        ticketPrice: { type: Number, default: 0 },
 
-        // 🔥 FIX: link passenger to booking segment, NOT seat directly
-        bookingSegmentIndex: {
-          type: Number,
-          required: true,
-        },
-
-        ticketCode: {
-          type: String,
-          index: true,
-        },
-
-        ticketPrice: {
-          type: Number,
-          default: 0,
-        },
-
-        cancelled: {
-          type: Boolean,
-          default: false,
-        },
-
+        cancelled: { type: Boolean, default: false },
         cancelledAt: Date,
-        cancelledBy: {
-          type: mongoose.Schema.Types.ObjectId,
-          ref: "User",
-        },
+        cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 
-        refunded: {
-          type: Boolean,
-          default: false,
-        },
-
-        refundPending: {
-          type: Boolean,
-          default: false,
-        },
+        refunded: { type: Boolean, default: false },
+        refundPending: { type: Boolean, default: false },
       },
     ],
 
-    // =========================================
-    // PAYMENT
-    // =========================================
     paymentStatus: {
       type: String,
       enum: [
-        "pending",
-        "paid",
-        "failed",
-        "refund_pending",
-        "refunded",
-        "partial_refunded",
-        "refund_failed",
+        'pending',
+        'paid',
+        'failed',
+        'refund_pending',
+        'refunded',
+        'partial_refunded',
+        'refund_failed',
+        'unpaid', // ✅ أضفنا unpaid
       ],
-      default: "pending",
+      default: 'pending',
       index: true,
     },
 
-    transactionId: {
-      type: String,
-      sparse: true,
-      index: true,
-    },
-
+    transactionId: { type: String, index: true, sparse: true, default: null },
     paidAt: Date,
-
     refundedAt: Date,
 
-    // =========================================
-    // STATUS
-    // =========================================
     status: {
       type: String,
-      enum: ["active", "cancelled", "completed", "cancelling"],
-      default: "active",
+      enum: ['active', 'cancelled', 'completed', 'cancelling'],
+      default: 'active',
       index: true,
     },
 
     cancelledAt: Date,
     completedAt: Date,
 
-    // =========================================
-    // QR / TICKET
-    // =========================================
     qrCode: String,
-
-    used: {
-      type: Boolean,
-      default: false,
-      index: true,
-    },
-
+    used: { type: Boolean, default: false, index: true },
     usedAt: Date,
 
-    // =========================================
-    // BOOKING REF
-    // =========================================
-    bookingRef: {
-      type: String,
-      unique: true,
-      index: true,
-    },
+    bookingRef: { type: String, unique: true, index: true },
 
-    // =========================================
-    // EXPIRATION
-    // =========================================
-    expiresAt: {
-      type: Date,
-      index: true,
-    },
-
-    deleted: {
-      type: Boolean,
-      default: false,
-      index: true,
-    },
+    expiresAt: { type: Date, index: true },
+    deleted: { type: Boolean, default: false, index: true },
   },
-  {
-    timestamps: true,
-    optimisticConcurrency: true,
-  },
-);
+  { timestamps: true, optimisticConcurrency: true }
+)
 
-// =========================================
-// INDEXES
-// =========================================
-bookingSchema.index({ user: 1, createdAt: -1 });
-bookingSchema.index({ trip: 1, status: 1 });
-bookingSchema.index({ "passengers.email": 1 });
-bookingSchema.index({ bookingRef: 1 });
-bookingSchema.index({ paymentStatus: 1, status: 1 });
-bookingSchema.index({ expiresAt: 1 });
-
-// =========================================
-// BOOKING REF
-// =========================================
-bookingSchema.pre("save", function (next) {
+bookingSchema.pre('save', async function () {
   if (!this.bookingRef) {
-    this.bookingRef = "BK-" + randomUUID();
+    this.bookingRef = 'BK-' + randomUUID()
   }
-  next();
-});
+})
 
-module.exports = mongoose.model("Booking", bookingSchema);
+module.exports = mongoose.model('Booking', bookingSchema)

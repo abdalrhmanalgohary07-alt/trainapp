@@ -1,31 +1,36 @@
-const mongoose = require("mongoose");
+const mongoose = require('mongoose')
 
 const seatSchema = new mongoose.Schema(
   {
     train: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "Train",
+      ref: 'Train',
       required: true,
       index: true,
     },
     trip: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "Trip", // لازم يكون موجود علشان populate("trip") يشتغل
+      ref: 'Trip',
       required: true,
       index: true,
     },
     seatNumber: { type: Number, required: true },
-    seatType: { type: String, default: "standard" },
+    classType: { type: String, required: true },
+    seatType: {
+      type: String,
+      enum: ['Window', 'Middle', 'Aisle', 'Standard'],
+      default: 'Standard',
+    },
     status: {
       type: String,
-      enum: ["available", "reserved", "booked"],
-      default: "available",
+      enum: ['available', 'reserved', 'booked'],
+      default: 'available',
     },
-    reservedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    reservedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     price: { type: Number },
     deleted: { type: Boolean, default: false },
   },
-  { timestamps: true },
-);
+  { timestamps: true }
+)
 
-module.exports = mongoose.model("Seat", seatSchema);
+module.exports = mongoose.model('Seat', seatSchema)
