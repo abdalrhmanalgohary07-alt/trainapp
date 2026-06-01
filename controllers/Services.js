@@ -21,7 +21,226 @@ const sendRes = (
     data,
   })
 }
-// البحث عن الرحلات من يوم حتى 30 يوم بعده
+// Helper to generate seats with specific layouts (2+1 for VIP/First, 2+2 for Second)
+const generateSeatsForTrip = async (trainDoc, tripId, basePrice) => {
+  if (!tripId || !trainDoc) return [];
+
+  const seats = [];
+  let seatNumber = 1;
+
+  // 1. VIP Class (2+1 Layout): Window, Aisle, Window | Window, Aisle, Window | ...
+  const vipCount = trainDoc.classes?.VIP || 0;
+  for (let i = 0; i < vipCount; i++) {
+    const posInGroup = i % 3; // 0=Window, 1=Aisle, 2=Window
+    const seatType = posInGroup === 1 ? 'Aisle' : 'Window';
+    seats.push({
+      trip: tripId,
+      train: trainDoc._id,
+      seatNumber: seatNumber++,
+      classType: 'VIP',
+      seatType,
+      price: Math.round(basePrice * 1.5),
+      status: 'available',
+      deleted: false,
+    });
+  }
+
+  // 2. First Class (2+1 Layout): Window, Aisle, Window | Window, Aisle, Window | ...
+  const firstCount = trainDoc.classes?.First || 0;
+  for (let i = 0; i < firstCount; i++) {
+    const posInGroup = i % 3; // 0=Window, 1=Aisle, 2=Window
+    const seatType = posInGroup === 1 ? 'Aisle' : 'Window';
+    seats.push({
+      trip: tripId,
+      train: trainDoc._id,
+      seatNumber: seatNumber++,
+      classType: 'First',
+      seatType,
+      price: Math.round(basePrice * 1.2),
+      status: 'available',
+      deleted: false,
+    });
+  }
+
+  // 3. Second Class (2+2 Layout): Window, Aisle, Aisle, Window | Window, Aisle, Aisle, Window | ...
+  const secondCount = trainDoc.classes?.Second || 0;
+  for (let i = 0; i < secondCount; i++) {
+    const posInGroup = i % 4; // 0=Window, 1=Aisle, 2=Aisle, 3=Window
+    const seatType = (posInGroup === 0 || posInGroup === 3) ? 'Window' : 'Aisle';
+    seats.push({
+      trip: tripId,
+      train: trainDoc._id,
+      seatNumber: seatNumber++,
+      classType: 'Second',
+      seatType,
+      price: basePrice,
+      status: 'available',
+      deleted: false,
+    });
+  }
+
+  if (seats.length > 0) {
+    await Seat.insertMany(seats);
+  }
+  return seats;
+};
+
+// Helper to ensure trips and seats exist for a given date by copying from reference/template trips
+const ensureTripsExistForDate = async (targetDateStr) => {
+  const targetDate = new Date(targetDateStr);
+  
+  const startDate = new Date(targetDate);
+  startDate.setHours(0, 0, 0, 0);
+  
+  const endDate = new Date(targetDate);
+  endDate.setHours(23, 59, 59, 999);
+  
+  // Check if any trips exist for this day
+  const existingCount = await Trip.countDocuments({
+    departureDate: { $gte: startDate, $lte: endDate },
+    deleted: false,
+  });
+  
+  if (existingCount > 0) {
+    return;
+  }
+  
+  console.log(`⚙️ No trips found for date ${targetDateStr}. Generating dynamic schedule...`);
+  
+  // Find a reference trip to get a baseline day
+  const refTrip = await Trip.findOne({ deleted: false }).sort({ departureDate: 1 });
+  if (!refTrip) {
+    console.log("⚠️ No reference trips in database to clone from.");
+    return;
+  }
+  
+  // Find all trips on the reference day
+  const refStartDate = new Date(refTrip.departureDate);
+  refStartDate.setHours(0, 0, 0, 0);
+  const refEndDate = new Date(refTrip.departureDate);
+  refEndDate.setHours(23, 59, 59, 999);
+  
+  const refTrips = await Trip.find({
+    departureDate: { $gte: refStartDate, $lte: refEndDate },
+    deleted: false,
+  }).populate('train');
+  
+  console.log(`📋 Found ${refTrips.length} template trips on reference date ${refStartDate.toISOString().split('T')[0]}`);
+  
+  for (const trip of refTrips) {
+    const newDep = new Date(targetDate);
+    newDep.setHours(trip.departureDate.getHours(), trip.departureDate.getMinutes(), 0, 0);
+    
+    const durationMs = trip.arrivalDate.getTime() - trip.departureDate.getTime();
+    const newArr = new Date(newDep.getTime() + durationMs);
+    
+    // Shift stops times
+    const timeDiff = newDep.getTime() - trip.departureDate.getTime();
+    const newStops = (trip.stops || []).map(s => ({
+      station: s.station,
+      arrivalTime: s.arrivalTime ? new Date(s.arrivalTime.getTime() + timeDiff) : undefined,
+      departureTime: s.departureTime ? new Date(s.departureTime.getTime() + timeDiff) : undefined,
+      order: s.order,
+    }));
+    
+    // Create new trip
+    const [createdTrip] = await Trip.create([{
+      route: trip.route || new mongoose.Types.ObjectId(),
+      train: trip.train._id,
+      fromStation: trip.fromStation,
+      toStation: trip.toStation,
+      fromIndex: trip.fromIndex !== undefined ? trip.fromIndex : 0,
+      toIndex: trip.toIndex !== undefined ? trip.toIndex : 1,
+      departureDate: newDep,
+      arrivalDate: newArr,
+      durationMinutes: trip.durationMinutes,
+      price: trip.price,
+      stops: newStops,
+      status: 'scheduled',
+      deleted: false,
+    }]);
+    
+    // Generate seats for the new trip
+    if (trip.train) {
+      await generateSeatsForTrip(trip.train, createdTrip._id, trip.price);
+    }
+  }
+  
+  console.log(`🎉 Successfully generated ${refTrips.length} trips and seats for date ${targetDateStr}`);
+};
+
+const resolveStationId = async (stationIdOrName) => {
+  if (!stationIdOrName) return null;
+  const idStr = stationIdOrName.toString().trim();
+  if (mongoose.Types.ObjectId.isValid(idStr)) {
+    return idStr;
+  }
+  const escaped = idStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let stationDoc = await Station.findOne({
+    $or: [
+      { name: new RegExp('^' + escaped + '$', 'i') },
+      { displayName: new RegExp('^' + escaped + '$', 'i') },
+      { normalizedName: idStr.toLowerCase().trim() }
+    ]
+  });
+  if (!stationDoc) {
+    stationDoc = await Station.findOne({
+      $or: [
+        { name: new RegExp(escaped, 'i') },
+        { displayName: new RegExp(escaped, 'i') }
+      ]
+    });
+  }
+  return stationDoc ? stationDoc._id.toString() : null;
+};
+
+const getNormalizedStops = (stops, departureDate) => {
+  if (!stops || stops.length === 0) return [];
+  
+  const firstStop = stops[0];
+  const stopTime = firstStop.arrivalTime || firstStop.departureTime;
+  if (!stopTime) return stops;
+  
+  const tempDateStr = new Date(stopTime).toISOString().split('T')[0];
+  const tempDep = new Date(tempDateStr + 'T07:00:00.000Z');
+  const actualDep = new Date(departureDate);
+  
+  return stops.map(s => {
+    const sClone = { ...s };
+    if (sClone.arrivalTime) {
+      const tStop = new Date(sClone.arrivalTime);
+      const offsetMs = tStop.getTime() - tempDep.getTime();
+      sClone.arrivalTime = new Date(actualDep.getTime() + offsetMs);
+    }
+    if (sClone.departureTime) {
+      const tStop = new Date(sClone.departureTime);
+      const offsetMs = tStop.getTime() - tempDep.getTime();
+      sClone.departureTime = new Date(actualDep.getTime() + offsetMs);
+    }
+    return sClone;
+  });
+};
+
+// Helper to determine the station order along a trip route
+const getStationOrder = (trip, stationIdStr) => {
+  if (!stationIdStr) return -1;
+  const sIdStr = stationIdStr.toString();
+  const tripFromId = trip.fromStation?._id ? trip.fromStation._id.toString() : trip.fromStation?.toString();
+  if (tripFromId === sIdStr) return 0;
+  
+  const stops = trip.stops || [];
+  const stopIndex = stops.findIndex(s => {
+    const sId = s.station?._id ? s.station._id.toString() : s.station?.toString();
+    return sId === sIdStr;
+  });
+  if (stopIndex !== -1) return stopIndex + 1;
+  
+  const tripToId = trip.toStation?._id ? trip.toStation._id.toString() : trip.toStation?.toString();
+  if (tripToId === sIdStr) return stops.length + 1;
+  return -1;
+};
+
+// البحث عن الرحلات من يوم حتى 30 يوم بعده (مع دعم محطات التوقف وتوليد الرحلات تلقائياً)
 exports.searchTrips = async (req, res) => {
   try {
     const { from, to, date } = req.query
@@ -32,6 +251,16 @@ exports.searchTrips = async (req, res) => {
         .json({ success: false, msg: 'from, to, and date are required' })
     }
 
+    const fromStationId = await resolveStationId(from);
+    const toStationId = await resolveStationId(to);
+
+    if (!fromStationId || !toStationId) {
+      return res.status(400).json({ success: false, msg: 'Invalid from or to station' })
+    }
+
+    // 1. تأكيد وجود الرحلات وتوليدها تلقائياً إذا لم تكن موجودة
+    await ensureTripsExistForDate(date);
+
     // بداية ونهاية اليوم
     const startDate = new Date(date)
     startDate.setHours(0, 0, 0, 0)
@@ -39,25 +268,116 @@ exports.searchTrips = async (req, res) => {
     const endDate = new Date(date)
     endDate.setHours(23, 59, 59, 999)
 
-    const trip = await Trip.findOne({
-      fromStation: from,
-      toStation: to,
+    // 2. البحث عن الرحلات التي تحتوي على محطة الصعود ومحطة الهبوط في خط سيرها
+    const query = {
       departureDate: { $gte: startDate, $lte: endDate },
       deleted: false,
       status: 'scheduled',
-    })
-      .populate('train fromStation toStation routeStops.station')
+      $and: [
+        { $or: [{ fromStation: fromStationId }, { 'stops.station': fromStationId }] },
+        { $or: [{ toStation: toStationId }, { 'stops.station': toStationId }] }
+      ]
+    };
+
+    const trips = await Trip.find(query)
+      .populate('train fromStation toStation stops.station')
       .sort({ departureDate: 1 })
       .lean()
 
-    if (!trip) {
-      return res.json({ success: false, msg: 'No trip found for this date' })
+    // 3. فلترة الرحلات وتعديل المواعيد والأسعار بالنسبة للمسار الجزئي المختار
+    const formattedTrips = [];
+    for (const trip of trips) {
+      trip.stops = getNormalizedStops(trip.stops, trip.departureDate);
+      const fromOrder = getStationOrder(trip, fromStationId);
+      const toOrder = getStationOrder(trip, toStationId);
+
+      if (fromOrder >= 0 && toOrder >= 0 && fromOrder < toOrder) {
+        // حساب مواعيد المغادرة والوصول الفعليين للقسم المختار من الرحلة
+        let displayDeparture = trip.departureDate;
+        let displayArrival = trip.arrivalDate;
+
+        if (fromOrder > 0) {
+          displayDeparture = trip.stops[fromOrder - 1].departureTime;
+        }
+
+        if (toOrder < (trip.stops || []).length + 1) {
+          displayArrival = trip.stops[toOrder - 1].arrivalTime;
+        }
+
+        const displayDuration = Math.round((new Date(displayArrival) - new Date(displayDeparture)) / (1000 * 60));
+
+        // حساب السعر التناسبي بناءً على عدد المحطات المقطوعة
+        const totalSegments = (trip.stops || []).length + 1;
+        const travelledSegments = toOrder - fromOrder;
+        const displayPrice = Math.round(trip.price * travelledSegments / totalSegments);
+
+        // حساب عدد الكراسي المتاحة في هذا القطاع المحدد
+        const seats = await Seat.find({ trip: trip._id, deleted: false }).lean();
+        const activeBookings = await Booking.find({
+          trip: trip._id,
+          status: { $in: ['active', 'cancelling'] },
+          paymentStatus: { $in: ['paid', 'pending'] },
+          deleted: { $ne: true }
+        }).lean();
+
+        const occupiedSeatIds = new Set();
+        for (const b of activeBookings) {
+          if (b.bookingSegments && b.bookingSegments.length > 0) {
+            for (const seg of b.bookingSegments) {
+              if (!seg.seat) continue;
+              const segFrom = seg.fromIndex !== undefined ? seg.fromIndex : 0;
+              const segTo = seg.toIndex !== undefined ? seg.toIndex : totalSegments;
+              const overlap = segFrom < toOrder && segTo > fromOrder;
+              if (overlap) {
+                occupiedSeatIds.add(seg.seat.toString());
+              }
+            }
+          } else {
+            // Legacy/fallback fallback
+            const seatIds = b.seats || (b.passengers || []).map(p => p.seatId).filter(Boolean);
+            for (const sId of seatIds) {
+              occupiedSeatIds.add(sId.toString());
+            }
+          }
+        }
+
+        const availableTickets = seats.filter(s => !occupiedSeatIds.has(s._id.toString())).length;
+
+        // تهيئة الكائن ليتوافق مع تطبيق Flutter (flat structure) ومع الـ DB Viewer في آن واحد
+        formattedTrips.push({
+          ...trip,
+          tripId: trip._id.toString(),
+          trainNumber: trip.train.number,
+          trainType: trip.train.type,
+          from: fromOrder === 0 ? trip.fromStation.displayName || trip.fromStation.name : trip.stops[fromOrder - 1].station.displayName || trip.stops[fromOrder - 1].station.name,
+          to: toOrder === totalSegments ? trip.toStation.displayName || trip.toStation.name : trip.stops[toOrder - 1].station.displayName || trip.stops[toOrder - 1].station.name,
+          departureTime: new Date(displayDeparture).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+          arrivalTime: new Date(displayArrival).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+          duration: `${displayDuration} mins`,
+          price: displayPrice,
+          availableTickets,
+          totalSeats: seats.length,
+          display: {
+            departureDate: displayDeparture,
+            arrivalDate: displayArrival,
+            durationMinutes: displayDuration,
+            price: displayPrice,
+            fromStationName: fromOrder === 0 ? trip.fromStation.displayName || trip.fromStation.name : trip.stops[fromOrder - 1].station.displayName || trip.stops[fromOrder - 1].station.name,
+            toStationName: toOrder === totalSegments ? trip.toStation.displayName || trip.toStation.name : trip.stops[toOrder - 1].station.displayName || trip.stops[toOrder - 1].station.name,
+          }
+        });
+      }
+    }
+
+    if (formattedTrips.length === 0) {
+      return res.json({ success: false, msg: 'No trips found for this path and date' })
     }
 
     return res.json({
       success: true,
-      msg: 'Trip fetched successfully',
-      data: trip,
+      msg: 'Trips fetched successfully',
+      count: formattedTrips.length,
+      data: formattedTrips,
     })
   } catch (err) {
     return res.status(500).json({ success: false, msg: err.message })
@@ -96,7 +416,8 @@ exports.getTripStops = async (req, res) => {
     }
 
     // استخدم stops لو موجودة، وإلا routeStops
-    const stops = trip.stops?.length ? trip.stops : trip.routeStops || []
+    const rawStops = trip.stops?.length ? trip.stops : trip.routeStops || [];
+    const stops = getNormalizedStops(rawStops, trip.departureDate);
 
     return res.status(200).json({
       success: true,
@@ -159,49 +480,112 @@ exports.getAllStations = async (req, res) => {
 }
 exports.getSeatsByTrip = async (req, res) => {
   try {
-    const { tripId, date } = req.query
+    const tripId = req.params.tripId || req.query.tripId;
+    const { date, from, to } = req.query;
 
-    if (!mongoose.Types.ObjectId.isValid(tripId)) {
-      return res.status(400).json({ success: false, msg: 'Invalid trip ID' })
+    if (!tripId || !mongoose.Types.ObjectId.isValid(tripId)) {
+      return res.status(400).json({ success: false, msg: 'Invalid or missing trip ID' })
     }
 
-    if (!date) {
-      return res.status(400).json({ success: false, msg: 'Date is required' })
+    const query = { _id: tripId, deleted: false };
+    if (date) {
+      const startDate = new Date(date)
+      const endDate = new Date(startDate)
+      endDate.setDate(startDate.getDate() + 1)
+      query.departureDate = { $gte: startDate, $lt: endDate };
     }
 
-    const startDate = new Date(date)
-    const endDate = new Date(startDate)
-    endDate.setDate(startDate.getDate() + 1) // نفس اليوم فقط
-
-    const trip = await Trip.findOne({
-      _id: tripId,
-      departureDate: { $gte: startDate, $lt: endDate },
-      deleted: false,
-    }).populate('train fromStation toStation')
+    const trip = await Trip.findOne(query).populate('train fromStation toStation stops.station');
 
     if (!trip) {
       return res
         .status(404)
-        .json({ success: false, msg: 'Trip not found for this date' })
+        .json({ success: false, msg: 'Trip not found' })
     }
 
-    const seats = await Seat.find({ trip: trip._id, deleted: false }).lean()
+    // Resolve boarding and destination stations
+    let fromStationId = from ? await resolveStationId(from) : null;
+    let toStationId = to ? await resolveStationId(to) : null;
+
+    if (!fromStationId) fromStationId = trip.fromStation._id.toString();
+    if (!toStationId) toStationId = trip.toStation._id.toString();
+
+    const fromOrder = getStationOrder(trip, fromStationId);
+    const toOrder = getStationOrder(trip, toStationId);
+    const totalSegments = (trip.stops || []).length + 1;
+
+    // Load seats
+    const seats = await Seat.find({ trip: trip._id, deleted: false }).lean();
+
+    // Load active bookings
+    const activeBookings = await Booking.find({
+      trip: trip._id,
+      status: { $in: ['active', 'cancelling'] },
+      paymentStatus: { $in: ['paid', 'pending'] },
+      deleted: { $ne: true }
+    }).lean();
+
+    const reservedSeatIds = new Set();
+    const bookedSeatIds = new Set();
+
+    for (const b of activeBookings) {
+      if (b.bookingSegments && b.bookingSegments.length > 0) {
+        for (const seg of b.bookingSegments) {
+          if (!seg.seat) continue;
+          const segFrom = seg.fromIndex !== undefined ? seg.fromIndex : 0;
+          const segTo = seg.toIndex !== undefined ? seg.toIndex : totalSegments;
+          const overlap = segFrom < toOrder && segTo > fromOrder;
+          if (overlap) {
+            if (b.paymentStatus === 'paid') {
+              bookedSeatIds.add(seg.seat.toString());
+            } else {
+              reservedSeatIds.add(seg.seat.toString());
+            }
+          }
+        }
+      } else {
+        // Legacy booking (entire route)
+        const seatIds = b.seats || (b.passengers || []).map(p => p.seatId).filter(Boolean);
+        for (const sId of seatIds) {
+          if (b.paymentStatus === 'paid') {
+            bookedSeatIds.add(sId.toString());
+          } else {
+            reservedSeatIds.add(sId.toString());
+          }
+        }
+      }
+    }
+
+    // Map each seat with its dynamic status
+    const mappedSeats = seats.map((seat) => {
+      let status = 'available';
+      if (bookedSeatIds.has(seat._id.toString())) {
+        status = 'booked';
+      } else if (reservedSeatIds.has(seat._id.toString())) {
+        status = 'reserved';
+      }
+      return {
+        ...seat,
+        status,
+        type: seat.seatType || 'Standard',
+      };
+    });
 
     const stats = {
-      total: seats.length,
-      available: seats.filter((s) => s.status === 'available').length,
-      reserved: seats.filter((s) => s.status === 'reserved').length,
-      booked: seats.filter((s) => s.status === 'booked').length,
+      total: mappedSeats.length,
+      available: mappedSeats.filter((s) => s.status === 'available').length,
+      reserved: mappedSeats.filter((s) => s.status === 'reserved').length,
+      booked: mappedSeats.filter((s) => s.status === 'booked').length,
     }
 
     return res.json({
       success: true,
-      msg: 'Seats fetched',
+      msg: 'Seats fetched successfully',
       data: {
         tripId: trip._id,
         trainId: trip.train._id,
         stats,
-        seats,
+        seats: mappedSeats,
       },
     })
   } catch (err) {
@@ -216,7 +600,7 @@ exports.bookOrHoldSeatWithPayment = async (req, res) => {
   try {
     session.startTransaction()
 
-    const { tripId, action, userEmail, transactionId, paid, passengers } =
+    const { tripId, action, userEmail, transactionId, paid, passengers, from, to } =
       req.body
 
     if (!mongoose.Types.ObjectId.isValid(tripId)) {
@@ -230,6 +614,17 @@ exports.bookOrHoldSeatWithPayment = async (req, res) => {
     if (!trip || trip.deleted) throw new Error('Trip not found')
     if (new Date(trip.departureDate) <= new Date())
       throw new Error('Trip already departed')
+
+    // Resolve boarding and destination stations
+    let fromStationId = from ? await resolveStationId(from) : null;
+    let toStationId = to ? await resolveStationId(to) : null;
+
+    if (!fromStationId) fromStationId = trip.fromStation._id.toString();
+    if (!toStationId) toStationId = trip.toStation._id.toString();
+
+    const fromIndex = getStationOrder(trip, fromStationId);
+    const toIndex = getStationOrder(trip, toStationId);
+    const totalSegments = (trip.stops || []).length + 1;
 
     const user = userEmail
       ? await User.findOne({ email: userEmail }).session(session)
@@ -248,10 +643,44 @@ exports.bookOrHoldSeatWithPayment = async (req, res) => {
         session
       )
       if (!seat) throw new Error(`Seat ${p.seatId} not found`)
-      if (seat.status === 'booked')
-        throw new Error(`Seat ${seat.seatNumber} already booked`)
-      if (seat.status === 'reserved' && action === 'hold')
-        throw new Error(`Seat ${seat.seatNumber} already reserved`)
+
+      // تحقق من التداخل بين قطاعات الحجز النشطة لنفس الكرسي والرحلة
+      const seatBookings = await Booking.find({
+        trip: tripId,
+        status: { $in: ['active', 'cancelling'] },
+        paymentStatus: { $in: ['paid', 'pending'] },
+        deleted: { $ne: true },
+        $or: [
+          { 'bookingSegments.seat': p.seatId },
+          { 'seats': p.seatId }
+        ]
+      }).session(session).lean();
+
+      for (const b of seatBookings) {
+        if (b.bookingSegments && b.bookingSegments.length > 0) {
+          for (const seg of b.bookingSegments) {
+            if (seg.seat && seg.seat.toString() === p.seatId.toString()) {
+              const segFrom = seg.fromIndex !== undefined ? seg.fromIndex : 0;
+              const segTo = seg.toIndex !== undefined ? seg.toIndex : totalSegments;
+              const overlap = segFrom < toIndex && segTo > fromIndex;
+              if (overlap) {
+                if (b.paymentStatus === 'paid') {
+                  throw new Error(`Seat ${seat.seatNumber} already booked for segment ${from || trip.fromStation.name} -> ${to || trip.toStation.name}`);
+                } else if (action === 'hold') {
+                  throw new Error(`Seat ${seat.seatNumber} already reserved for segment ${from || trip.fromStation.name} -> ${to || trip.toStation.name}`);
+                }
+              }
+            }
+          }
+        } else {
+          // Legacy check
+          if (b.paymentStatus === 'paid') {
+            throw new Error(`Seat ${seat.seatNumber} already booked for this trip`);
+          } else if (action === 'hold') {
+            throw new Error(`Seat ${seat.seatNumber} already reserved for this trip`);
+          }
+        }
+      }
 
       seat.status = action === 'book' ? 'booked' : 'reserved'
       seat.reservedBy = user ? user._id : null
@@ -284,12 +713,26 @@ exports.bookOrHoldSeatWithPayment = async (req, res) => {
     const qrData = `BOOKING:${bookingCode}|SEATS:${updatedSeats.join(',')}|USER:${userEmail}`
     const qrCodeImage = await QRCode.toDataURL(qrData)
 
+    const bookingSegments = updatedSeats.map((seatId) => {
+      const pDoc = passengers.find(p => p.seatId.toString() === seatId.toString());
+      const price = pDoc ? pDoc.ticketPrice : trip.price;
+      return {
+        seat: seatId,
+        fromStation: fromStationId,
+        toStation: toStationId,
+        fromIndex: fromIndex !== -1 ? fromIndex : 0,
+        toIndex: toIndex !== -1 ? toIndex : totalSegments,
+        price
+      };
+    });
+
     const booking = await Booking.create(
       [
         {
           user: user ? user._id : null,
           trip: tripId,
           seats: updatedSeats,
+          bookingSegments,
           bookingCode,
           paymentStatus,
           transactionId: transactionId || null,
@@ -321,7 +764,7 @@ exports.bookOrHoldSeatWithPayment = async (req, res) => {
       departure: trip.departureDate,
       arrival: trip.arrivalDate,
       route: trip.train.route,
-      stops: trip.stops.map((s) => ({
+      stops: getNormalizedStops(trip.stops, trip.departureDate).map((s) => ({
         station: s.station.name,
         coordinates: s.station.coordinates,
         arrivalTime: s.arrivalTime,

@@ -18,6 +18,13 @@ const bookingSchema = new mongoose.Schema(
       index: true,
     },
 
+    seats: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Seat',
+      },
+    ],
+
     bookingSegments: [
       {
         seat: {

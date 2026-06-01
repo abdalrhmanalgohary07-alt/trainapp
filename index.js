@@ -9,6 +9,7 @@ if (process.env.NODE_ENV !== "production") {
 require("./cron/tripCron");
 const mongoose = require("mongoose");
 const express = require("express");
+const path = require("path");
 const helmet = require("helmet");
 const morgan = require("morgan");
 const cors = require("cors");
@@ -22,6 +23,7 @@ const usersRoutes = require("./routes/Users");
 const emailRoutes = require("./routes/Email");
 const adminRoutes = require("./routes/Admin");
 const commissaryRoutes = require("./routes/Commissary");
+const dbViewerRoutes = require("./routes/DbViewer");
 console.log("🔥 NEW VERSION RUNNING");
 const app = express();
 const API_PREFIX = "/api/v1";
@@ -30,6 +32,7 @@ const API_PREFIX = "/api/v1";
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    contentSecurityPolicy: false,
   }),
 );
 
@@ -69,6 +72,7 @@ app.use(compression());
 // (لو عندك CORS أو middlewares تانية)
 
 app.use(cors());
+app.use(express.static(path.join(__dirname, "public")));
 
 // // ✅ استيراد الكونترولر
 // const { paymobWebhook } = require("./controllers/User");
@@ -91,6 +95,19 @@ app.use(`${API_PREFIX}/users`, usersRoutes);
 app.use(`${API_PREFIX}/email`, emailRoutes);
 app.use(`${API_PREFIX}/admin`, adminRoutes);
 app.use(`${API_PREFIX}/commissary`, commissaryRoutes);
+app.use("/db-viewer", dbViewerRoutes);
+
+// Fallback for React SPA (redirect all non-API GET requests to index.html)
+app.use((req, res, next) => {
+  if (req.method !== "GET") {
+    return next();
+  }
+  if (req.originalUrl.startsWith(API_PREFIX) || req.originalUrl.startsWith("/db-viewer")) {
+    return next();
+  }
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
 app.use(notFound);
 // ENV CHECK
 const requiredEnv = [
@@ -109,17 +126,193 @@ requiredEnv.forEach((key) => {
 });
 
 // mongodb://saabdol0100_db_user:evdRfWofTA60cqw5@ac-runubl4-shard-00-00.x00r3ba.mongodb.net:27017,ac-runubl4-shard-00-01.x00r3ba.mongodb.net:27017,ac-runubl4-shard-00-02.x00r3ba.mongodb.net:27017/trainbooking?ssl=true&replicaSet=atlas-ib7qsk-shard-0&authSource=admin&retryWrites=true&w=majority&appName=Cluster0
+const fs = require("fs");
+
+// Helper to parse MongoDB Extended JSON (like $oid and $date)
+function parseExtendedJson(obj) {
+  if (obj === null || obj === undefined) return obj;
+  if (Array.isArray(obj)) {
+    return obj.map(parseExtendedJson);
+  }
+  if (typeof obj === "object") {
+    if ("$oid" in obj) {
+      return new mongoose.Types.ObjectId(obj.$oid);
+    }
+    if ("$date" in obj) {
+      if (typeof obj.$date === "object" && "$numberLong" in obj.$date) {
+        return new Date(parseInt(obj.$date.$numberLong, 10));
+      }
+      return new Date(obj.$date);
+    }
+    if ("$numberLong" in obj) {
+      return parseInt(obj.$numberLong, 10);
+    }
+    if ("$numberInt" in obj) {
+      return parseInt(obj.$numberInt, 10);
+    }
+    if ("$numberDouble" in obj) {
+      return parseFloat(obj.$numberDouble);
+    }
+    const newObj = {};
+    for (const key in obj) {
+      newObj[key] = parseExtendedJson(obj[key]);
+    }
+    return newObj;
+  }
+  return obj;
+}
+
+const seedDatabaseIfEmpty = async () => {
+  const Station = require("./models/Station");
+  const count = await Station.countDocuments();
+  if (count > 0) {
+    console.log("💾 Database already has stations, skipping auto-seed.");
+    return;
+  }
+
+  console.log("💾 Database is empty. Seeding realistic template data...");
+  const User = require("./models/User");
+  const Train = require("./models/Train");
+  const Trip = require("./models/Trip");
+  const Seat = require("./models/Seat");
+
+  const seedFiles = [
+    { file: "users.json", model: User, name: "Users" },
+    { file: "stations.json", model: Station, name: "Stations" },
+    { file: "trains.json", model: Train, name: "Trains" },
+    { file: "trips.json", model: Trip, name: "Trips" },
+  ];
+
+  for (const { file, model, name } of seedFiles) {
+    const filePath = path.join(__dirname, file);
+    if (fs.existsSync(filePath)) {
+      console.log(`⏳ Seeding ${name} from ${file}...`);
+      const rawData = fs.readFileSync(filePath, "utf-8");
+      if (rawData.trim()) {
+        let parsed = parseExtendedJson(JSON.parse(rawData));
+        
+        if (name === "Trains") {
+          parsed = parsed.map(doc => {
+            doc.totalSeats =
+              (doc.classes?.VIP || 0) +
+              (doc.classes?.First || 0) +
+              (doc.classes?.Second || 0);
+            doc.searchableName = (doc.name || "").toLowerCase();
+            return doc;
+          });
+        } else if (name === "Stations") {
+          parsed = parsed.map(doc => {
+            doc.normalizedName = (doc.name || "").toLowerCase().trim();
+            return doc;
+          });
+        } else if (name === "Trips") {
+          parsed = parsed.map(doc => {
+            doc.route = doc.route || new mongoose.Types.ObjectId();
+            doc.fromIndex = doc.fromIndex !== undefined ? doc.fromIndex : 0;
+            doc.toIndex = doc.toIndex !== undefined ? doc.toIndex : 1;
+            if (doc.durationMinutes === undefined) {
+              const dep = new Date(doc.departureDate);
+              const arr = new Date(doc.arrivalDate);
+              doc.durationMinutes = Math.round((arr - dep) / (1000 * 60)) || 60;
+            }
+            return doc;
+          });
+        }
+
+        await model.insertMany(parsed);
+        console.log(`✅ Seeded ${parsed.length} ${name}`);
+      }
+    }
+  }
+
+  // Generate seats dynamically for all seeded trips
+  console.log("⏳ Generating realistic physical seats for all seeded trips...");
+  const seededTrips = await Trip.find({ deleted: false });
+  const allTrains = await Train.find({ deleted: false });
+  const trainMap = new Map(allTrains.map(t => [t._id.toString(), t]));
+
+  let totalGeneratedSeats = 0;
+  for (const trip of seededTrips) {
+    const trainDoc = trainMap.get(trip.train.toString());
+    if (trainDoc) {
+      const seats = [];
+      let seatNumber = 1;
+      const basePrice = trip.price || 100;
+
+      // VIP Class (2+1 Layout)
+      const vipCount = trainDoc.classes?.VIP || 0;
+      for (let i = 0; i < vipCount; i++) {
+        const posInGroup = i % 3;
+        const seatType = posInGroup === 1 ? 'Aisle' : 'Window';
+        seats.push({
+          trip: trip._id,
+          train: trainDoc._id,
+          seatNumber: seatNumber++,
+          classType: 'VIP',
+          seatType,
+          status: 'available',
+          price: Math.round(basePrice * 1.5),
+          deleted: false,
+        });
+      }
+
+      // First Class (2+1 Layout)
+      const firstCount = trainDoc.classes?.First || 0;
+      for (let i = 0; i < firstCount; i++) {
+        const posInGroup = i % 3;
+        const seatType = posInGroup === 1 ? 'Aisle' : 'Window';
+        seats.push({
+          trip: trip._id,
+          train: trainDoc._id,
+          seatNumber: seatNumber++,
+          classType: 'First',
+          seatType,
+          status: 'available',
+          price: Math.round(basePrice * 1.2),
+          deleted: false,
+        });
+      }
+
+      // Second Class (2+2 Layout)
+      const secondCount = trainDoc.classes?.Second || 0;
+      for (let i = 0; i < secondCount; i++) {
+        const posInGroup = i % 4;
+        const seatType = (posInGroup === 0 || posInGroup === 3) ? 'Window' : 'Aisle';
+        seats.push({
+          trip: trip._id,
+          train: trainDoc._id,
+          seatNumber: seatNumber++,
+          classType: 'Second',
+          seatType,
+          status: 'available',
+          price: basePrice,
+          deleted: false,
+        });
+      }
+
+      if (seats.length > 0) {
+        await Seat.insertMany(seats);
+        totalGeneratedSeats += seats.length;
+      }
+    }
+  }
+  console.log(`✅ Auto-generated ${totalGeneratedSeats} layout seats for ${seededTrips.length} seeded trips!`);
+};
+
 // DATABASE
 mongoose
   .connect(process.env.MONGO_URI, {
     autoIndex: process.env.NODE_ENV !== "production",
   })
-  .then(() => {
+  .then(async () => {
     console.log("✅ MongoDB connected");
+    await seedDatabaseIfEmpty().catch(err => {
+      console.error("❌ Auto-seeding failed:", err.message);
+    });
     const PORT = process.env.PORT || 3000;
     app.listen(PORT, "0.0.0.0", () => {
       console.log(
-        `🚀 Server running on port ${process.env.PORT} ${process.env.EMAIL_PASS}`,
+        `🚀 Server running on port ${PORT} ${process.env.EMAIL_PASS}`,
       );
     });
   })

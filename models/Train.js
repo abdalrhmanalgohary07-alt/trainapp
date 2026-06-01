@@ -36,6 +36,7 @@ const trainSchema = new mongoose.Schema(
         "Talgo",
         "Express",
         "Local",
+        "Sleeper",
       ],
 
       required: true,

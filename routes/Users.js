@@ -77,6 +77,7 @@ router.get('/trips/search', ServicesController.searchTrips)
 router.get('/trips/:tripId/route', ServicesController.getTripStops)
 router.get('/stations', ServicesController.getAllStations)
 router.get('/trips/seats', ServicesController.getSeatsByTrip)
+router.get('/trips/:tripId/seats', ServicesController.getSeatsByTrip)
 // ✅ بدون next
 router.post('/seats/:seatId/hold', ServicesController.bookOrHoldSeatWithPayment)
 
